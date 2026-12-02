@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Agentic Dataset Generation Harness — Engine A (Discovery + Acquisition) + Engine B (Synthesis + Curation)"
 requires-python = ">=3.11"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Brilo", email = "uttkrisht@brilo.ai" }]
 # Core deps are intentionally light. The reuse-libraries (Crawl4AI, deepagents,
 # huggingface_hub, langchain-mcp-adapters) are OPTIONAL extras, imported lazily
