@@ -55,7 +55,7 @@ splits:            { train: 0.9, validation: 0.1 }
 output_license:    "CC-BY-4.0"
 delivery_layout:   "hf"                # media/<sha256>.<ext> + parquet/jsonl
 distribution_target: null               # keep null: unknown-license assets block public publish
-maintainer:        "uttkrisht@brilo.ai"
+maintainer:        "utkrisht26"
 emit_datasheet:    true
 
 limits:

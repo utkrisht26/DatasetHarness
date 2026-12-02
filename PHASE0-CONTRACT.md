@@ -125,7 +125,7 @@ output_format:     "parquet"         # jsonl | parquet
 splits:            { train: 0.9, validation: 0.05, test: 0.05 }
 output_license:    "CC-BY-4.0"
 distribution_target: "hf://my-org/rust-async-macro-patterns"
-maintainer:        "uttkrisht@brilo.ai"
+maintainer:        "utkrisht26"
 emit_datasheet:    true              # generate Datasheet + Croissant at build end
 
 # === Limits (circuit breaker floor; coverage-saturation is the primary stop) ===

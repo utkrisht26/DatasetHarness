@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "Brilo", email = "uttkrisht@brilo.ai" }]
+authors = [{ name = "utkrisht26", email = "utkrisht261@gmail.com" }]
 # Core deps are intentionally light. The reuse-libraries (Crawl4AI, deepagents,
 # huggingface_hub, langchain-mcp-adapters) are OPTIONAL extras, imported lazily
 # behind adapters so the harness runs and is fully testable without them.

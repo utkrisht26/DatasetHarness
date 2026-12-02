@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brilo.ai/adh/schemas/qa_record.schema.json",
+  "$id": "https://raw.githubusercontent.com/utkrisht26/DatasetHarness/main/schemas/qa_record.schema.json",
   "title": "QA Record",
   "description": "Soft-verifiable {input, output} question/answer pair (Tier 2).",
   "type": "object",

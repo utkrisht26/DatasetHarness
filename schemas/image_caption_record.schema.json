@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brilo.ai/adh/schemas/image_caption_record.schema.json",
+  "$id": "https://raw.githubusercontent.com/utkrisht26/DatasetHarness/main/schemas/image_caption_record.schema.json",
   "title": "Image Caption Record",
   "description": "Licensed image + caption prompt for captioning/VLM fine-tuning (Tier 3 hybrid: deterministic magic-byte media-probe gate, then LLM jury on the caption). Static media carry no duration bounds.",
   "type": "object",
