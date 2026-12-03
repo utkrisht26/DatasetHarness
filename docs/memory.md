@@ -15,8 +15,7 @@
 
 ADH (Agentic Dataset Harness) turns a plain-English description of a dataset into a verified,
 deduplicated, provenance-tracked, training-ready dataset, **without the requester naming sources**.
-See [GOAL.md](../GOAL.md) for the north star, [OUTLINE.md](../OUTLINE.md) for the full design, and
-[docs/design/adr/](design/adr/) for the architecture decisions.
+See [GOAL.md](GOAL.md) for the north star and [OUTLINE.md](OUTLINE.md) for the full design.
 
 It has two engines:
 

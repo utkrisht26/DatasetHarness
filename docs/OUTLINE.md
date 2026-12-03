@@ -42,7 +42,7 @@ flowchart LR
     JS -. drives .-> SPINE
 ```
 
-See [`diagrams/architecture.drawio`](./diagrams/architecture.drawio) for the full editable diagram.
+See [`diagrams/architecture.drawio`](../diagrams/architecture.drawio) for the full editable diagram.
 
 ## Reuse-first stance (per the research)
 
