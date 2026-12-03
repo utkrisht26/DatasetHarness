@@ -24,27 +24,28 @@ There is an operator console for all of this in a companion repo:
 ## How it works
 
 ```mermaid
-flowchart LR
-    U(["Goal + Job Spec<br/>(no sources)"]) --> D
+flowchart TB
+    U(["Goal + Job Spec, no sources"]) --> A
 
     subgraph A["Engine A · Discovery + Acquisition"]
-        D["Discovery agent<br/>LLM deep research,<br/>heuristic fallback"] --> G{"Approval<br/>gate"}
-        G --> CH["Channels<br/>datasets · web crawl ·<br/>media · synthesis"]
-        CH --> S{"Coverage<br/>saturated?"}
-        S -- no --> CH
+        direction LR
+        D["Discovery agent<br/>LLM research,<br/>heuristic fallback"] --> G{"Approval<br/>gate"}
+        G --> CH["Acquire<br/>datasets · web ·<br/>media · synthesis"]
+        CH -- "until coverage<br/>saturates" --> CH
+        CH --> C[("Provenance-<br/>tagged corpus")]
     end
 
-    S -- yes --> C[("Provenance-tagged<br/>corpus")]
+    A --> B
 
     subgraph B["Engine B · Synthesis + Curation"]
-        C --> GEN["Seed + generate"]
-        GEN --> V["Tiered verification<br/>quality filter → verifier<br/>and/or multi-model jury"]
-        V --> CU["Curation<br/>PII redaction · MinHash dedup ·<br/>decontamination"]
+        direction LR
+        GEN["Seed +<br/>generate"] --> V["Tiered verification<br/>verifier and/or<br/>multi-model jury"]
+        V --> CU["Curation<br/>PII · MinHash dedup ·<br/>decontamination"]
     end
 
-    CU --> OUT[["Dataset<br/>shards + manifest + datasheet +<br/>Croissant + quality report"]]
-    OUT -. "adh loop: thin aspects" .-> D
-    OUT --> P(["adh publish<br/>quality + license gated"])
+    B --> OUT[["Dataset: shards · manifest · datasheet · Croissant · quality report"]]
+    OUT -. "adh loop: re-discover thin aspects" .-> A
+    OUT --> P(["adh publish: quality + license gated"])
 ```
 
 A shared spine runs underneath both engines: a durable run store with resume, hard budget limits
