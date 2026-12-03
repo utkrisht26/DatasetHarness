@@ -113,14 +113,14 @@ def build_channels() -> dict:
 def main() -> None:
     spec = load_job_spec_from_str(SPEC_YAML)
     agent = build_agent()
+    work_dir = Path(tempfile.mkdtemp(prefix="adh_demo_"))
 
     print("=" * 70)
     print("DISCOVERY (user supplied NO sources):")
     print("=" * 70)
-    plan = agent.discover(spec)
+    plan = agent.discover(spec, work_dir=work_dir)
     print(render_plan(plan))
 
-    work_dir = Path(tempfile.mkdtemp(prefix="adh_demo_"))
     print("\n" + "=" * 70)
     print(f"ACQUISITION -> {work_dir}")
     print("=" * 70)

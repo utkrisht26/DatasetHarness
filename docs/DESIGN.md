@@ -1,6 +1,6 @@
 # DESIGN.md — ADH Console Design System
 
-> The design contract for the ADH frontend (see [docs/design/frontend-plan.md](docs/design/frontend-plan.md)).
+> The design contract for the ADH frontend (see the [frontend plan](https://github.com/utkrisht26/adh-frontend/blob/main/docs/frontend-phase2-plan.md) in the `adh-frontend` repo).
 > Source of truth for aesthetic, tokens, components, and screen patterns. Deviations
 > from this doc are higher-severity findings in design review. `frontend/src/styles/tokens.css`
 > (an F0 deliverable) implements the token tables here; this doc governs it.
