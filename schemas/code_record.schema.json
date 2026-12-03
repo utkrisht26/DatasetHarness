@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brilo.ai/adh/schemas/code_record.schema.json",
+  "$id": "https://raw.githubusercontent.com/utkrisht26/DatasetHarness/main/schemas/code_record.schema.json",
   "title": "Code Record",
   "description": "Hard-verifiable {input, output} code pair (Tier 1). The x-verifier hook names the deterministic gate the harness imports and runs.",
   "type": "object",

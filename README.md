@@ -382,3 +382,8 @@ Built on a prior architecture exploration (`../[Gemini Conversation] Building Ag
 Generation Harness.txt`), then re-grounded with current research and corrected for several stale
 library APIs (see `RESEARCH.md` §APIs). The main addition over that exploration is **Engine B** — the
 synthesis/curation half that turns a scraped corpus into an actual dataset.
+
+## License
+
+The harness code is released under the [MIT License](./LICENSE). Datasets it produces carry
+the license set in each spec's `output_license`; see the license ladder above.

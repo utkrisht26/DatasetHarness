@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://brilo.ai/adh/schemas/video_caption_record.schema.json",
+  "$id": "https://raw.githubusercontent.com/utkrisht26/DatasetHarness/main/schemas/video_caption_record.schema.json",
   "title": "Video Caption Record",
   "description": "Licensed video clip + caption prompt for image-to-video fine-tuning (Tier 3 hybrid: deterministic media-probe gate, then LLM jury on the caption).",
   "type": "object",

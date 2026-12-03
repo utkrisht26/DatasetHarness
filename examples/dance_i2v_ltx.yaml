@@ -49,7 +49,7 @@ splits:            { train: 0.9, validation: 0.1 }
 output_license:    "CC-BY-4.0"
 delivery_layout:   "ltx"              # videos/<i>_<sha8>.mp4 + metadata.jsonl + prompts.txt
 distribution_target: null                # set before `adh publish`
-maintainer:        "uttkrisht@brilo.ai"
+maintainer:        "utkrisht26"
 emit_datasheet:    true
 
 limits:
