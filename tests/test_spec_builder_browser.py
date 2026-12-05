@@ -158,7 +158,7 @@ def test_invalid_imports_and_incompatible_schema_are_repairable(browser_app):
     )
     _import(page, yaml.safe_dump(draft))
     expect(page.locator("#spec-record_schema_ref-errors")).to_contain_text("record_schema_ref")
-    page.get_by_label("Start from").select_option("text")
+    page.get_by_role("button", name="Text / question answering", exact=True).click()
     page.get_by_role("button", name="Validate and review", exact=True).click()
     expect(page.get_by_role("button", name="Start discovery", exact=True)).to_be_enabled()
 
