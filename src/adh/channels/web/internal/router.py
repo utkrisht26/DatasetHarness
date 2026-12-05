@@ -228,6 +228,13 @@ class CrawlRouter:
         resp = replace(resp, depth=req.depth, fetched_at=fetched_at)
         if resp.error is not None:
             logger.debug("crawl error for %s: %s", req.url, resp.error)
+            if "robots.txt" in resp.error.lower():
+                # A robots.txt refusal is the crawler obeying the site, not a failure.
+                if job.on_event:
+                    job.on_event(
+                        "pruned", req.url, {"reason": "blocked by robots.txt", "depth": req.depth}
+                    )
+                return
             if job.on_event:
                 job.on_event("failed", req.url, {"error": resp.error, "depth": req.depth})
             return

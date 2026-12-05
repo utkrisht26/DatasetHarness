@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from adh.channels.web.app import CrawlServiceApp, JudgeFactory
+from adh.channels.web.browser_setup import BrowserPreflight
 from adh.runtime import (
     live_agent_factory as _live_agent_factory,
     live_channels as _live_channels,
@@ -35,6 +36,18 @@ from .spa import mount_spa
 _CONFIGURED_DISCOVERY_MODEL = object()
 
 
+def _browser_health(preflight: BrowserPreflight | None) -> dict | None:
+    """Public browser readiness for the console (no local filesystem paths)."""
+    if preflight is None:
+        return None
+    status = preflight.status()
+    return {
+        "state": status.state,
+        "message": status.message,
+        "install_command": status.install_command,
+    }
+
+
 def create_app(
     *,
     crawl_service: CrawlServiceApp | None = None,
@@ -45,6 +58,7 @@ def create_app(
     llm_judge_factory: JudgeFactory | None = None,
     workers: int = 2,
     api_key: str | None = None,
+    browser_preflight: BrowserPreflight | None = None,
 ) -> FastAPI:
     """Build the gateway app.
 
@@ -71,6 +85,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        if browser_preflight is not None:
+            browser_preflight.start()  # background: the server is up immediately
         yield
         crawl.close()
         runs.close()
@@ -108,6 +124,7 @@ def create_app(
             "status": "ok",
             "auth_enabled": app.state.auth_enabled,
             "crawl_jobs": crawl.counts(),
+            "browser": _browser_health(browser_preflight),
         }
 
     mount_spa(app)

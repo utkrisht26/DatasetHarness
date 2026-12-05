@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -294,13 +295,33 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    from adh.channels.web.browser_setup import BrowserPreflight
+
+    # Check the Playwright browser in the background at startup and, unless turned
+    # off, install it with *this* interpreter so the build matches this Playwright.
+    auto_install = not args.no_browser_install and os.environ.get(
+        "ADH_AUTO_INSTALL_BROWSER", "1"
+    ).strip().lower() not in ("0", "false", "no", "off")
     app = create_app(
         runs_dir=args.runs_dir,
         discovery_model=None if args.no_llm else args.discovery_model,
         api_key=api_key,
+        browser_preflight=BrowserPreflight(auto_install=auto_install),
     )
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
+
+
+def _cmd_install_browser(args: argparse.Namespace) -> int:
+    """Install (or verify) the Chromium build this environment's Playwright expects."""
+    from adh.channels.web.browser_setup import BrowserPreflight, install_command
+
+    print(f"[adh] checking the browser for {install_command().rsplit(' -m ', 1)[0]}")
+    status = BrowserPreflight().run(install=not args.check)
+    print(f"[adh] {status.state}: {status.message}")
+    if status.executable:
+        print(f"[adh] executable: {status.executable}")
+    return 0 if status.state == "ready" else 1
 
 
 def _cmd_crawl_serve(args: argparse.Namespace) -> int:
@@ -596,7 +617,23 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="heuristic-only discovery (no model calls)",
     )
+    p_serve.add_argument(
+        "--no-browser-install",
+        action="store_true",
+        help="only check the Playwright browser at startup; don't auto-install it "
+        "(also: ADH_AUTO_INSTALL_BROWSER=0)",
+    )
     p_serve.set_defaults(func=_cmd_serve)
+
+    p_browser = sub.add_parser(
+        "install-browser",
+        parents=[common],
+        help="install the Chromium build the crawler's Playwright needs (same venv)",
+    )
+    p_browser.add_argument(
+        "--check", action="store_true", help="only report whether it is installed"
+    )
+    p_browser.set_defaults(func=_cmd_install_browser)
 
     p_crawl_serve = sub.add_parser(
         "crawl-serve",

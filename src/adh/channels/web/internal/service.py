@@ -27,12 +27,19 @@ import ipaddress
 import logging
 import socket
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional, Protocol
 from urllib.parse import urlparse
 
+from ..browser_setup import (
+    browser_missing_message,
+    install_command,
+    is_browser_missing_error,
+    summarize_error,
+)
 from .contracts import CrawlRequest, CrawlResponse, Outlink
 
 logger = logging.getLogger(__name__)
@@ -116,6 +123,17 @@ def _extract_links(result: object) -> tuple[Outlink, ...]:
     return tuple(out)  # dedupe by href, preserve discovery order
 
 
+def _result_error(result: object) -> str | None:
+    """The page-level error Crawl4AI reported on ``result``, if any.
+
+    ``success`` is absent on test doubles; treat that as success.
+    """
+    if getattr(result, "success", True) is not False:
+        return None
+    message = getattr(result, "error_message", None)
+    return str(message) if message else "The page could not be loaded"
+
+
 class _Crawler(Protocol):
     """The slice of Crawl4AI's AsyncWebCrawler the service depends on."""
 
@@ -141,6 +159,22 @@ def _default_crawler_factory() -> _Crawler:
             "crawl4ai is required for the live web channel; install with: pip install 'adh[web]'"
         ) from exc
     return AsyncWebCrawler(config=BrowserConfig())
+
+
+def _default_http_crawler_factory() -> _Crawler:  # pragma: no cover - needs crawl4ai
+    """Browserless fallback: plain HTTP GET + the same scraping/markdown pipeline.
+
+    Used only when the Playwright browser is missing. It cannot run JavaScript, so
+    script-rendered pages come back thin, but static docs sites crawl fine.
+    """
+    try:
+        from crawl4ai import AsyncWebCrawler
+        from crawl4ai.async_crawler_strategy import AsyncHTTPCrawlerStrategy
+    except ImportError as exc:
+        raise Crawl4AIUnavailableError(
+            "crawl4ai is required for the live web channel; install with: pip install 'adh[web]'"
+        ) from exc
+    return AsyncWebCrawler(crawler_strategy=AsyncHTTPCrawlerStrategy())
 
 
 def _default_run_config(
@@ -172,6 +206,10 @@ class ServiceConfig:
     # the orchestrator's per-job circuit breaker. A backstop, not the primary bound.
     max_pages_scraped: int = 1000
     block_private_addresses: bool = True
+    # When the Playwright browser is not installed, fetch over plain HTTP instead of
+    # failing every page. The browser is retried every ``browser_retry_seconds``.
+    http_fallback: bool = True
+    browser_retry_seconds: float = 120.0
 
 
 class CrawlService:
@@ -184,9 +222,11 @@ class CrawlService:
         crawler_factory: CrawlerFactory | None = None,
         run_config_factory: RunConfigFactory | None = None,
         host_resolver: HostResolver | None = None,
+        http_crawler_factory: CrawlerFactory | None = None,
     ) -> None:
         self.config = config or ServiceConfig()
         self._crawler_factory = crawler_factory or _default_crawler_factory
+        self._http_crawler_factory = http_crawler_factory or _default_http_crawler_factory
         self._run_config_factory = run_config_factory or _default_run_config
         # Injectable for tests; the default resolves via loop.getaddrinfo.
         self._resolve_host: HostResolver = host_resolver or _default_host_resolver
@@ -195,6 +235,10 @@ class CrawlService:
         self._lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_pages)
         self._crawler: Optional[_Crawler] = None
+        self._http_crawler: Optional[_Crawler] = None
+        # Set while the browser is missing; ``None`` once a browser launch works.
+        self._browser_missing_since: float | None = None
+        self._browser_retry_at = 0.0
         self._pages_scraped = 0
         self._is_closing = False
         self._closed = False
@@ -232,6 +276,51 @@ class CrawlService:
                 await old.close()
             except Exception as exc:  # noqa: BLE001 - best-effort cleanup
                 logger.warning("Error closing crawler during recovery: %s", exc)
+
+    async def _ensure_http_crawler(self) -> _Crawler:
+        async with self._lock:
+            if self._http_crawler is not None:
+                return self._http_crawler
+            logger.info("Initializing plain-HTTP fallback crawler...")
+            crawler = self._http_crawler_factory()
+            await asyncio.wait_for(crawler.start(), timeout=self.config.browser_init_timeout)
+            self._http_crawler = crawler
+            return crawler
+
+    @property
+    def browser_missing(self) -> bool:
+        """True while the Playwright browser is known to be missing."""
+        return self._browser_missing_since is not None
+
+    @property
+    def fallback_reason(self) -> str | None:
+        """Plain-words note for callers while pages are fetched without a browser."""
+        if self._browser_missing_since is None:
+            return None
+        if not self.config.http_fallback:
+            return browser_missing_message()
+        return (
+            "Browser not installed, so pages are fetched over plain HTTP "
+            f"(no JavaScript). Run: {install_command()}"
+        )
+
+    def _mark_browser_missing(self, raw: str) -> None:
+        if self._browser_missing_since is None:
+            logger.warning(
+                "Playwright browser is not installed. Install it with: %s%s",
+                install_command(),
+                " (falling back to plain HTTP fetches meanwhile)"
+                if self.config.http_fallback
+                else "",
+            )
+            logger.debug("Browser launch error: %s", raw)
+            self._browser_missing_since = time.monotonic()
+        self._browser_retry_at = time.monotonic() + self.config.browser_retry_seconds
+
+    def _use_browser(self) -> bool:
+        if self._browser_missing_since is None or not self.config.http_fallback:
+            return True
+        return time.monotonic() >= self._browser_retry_at  # periodic re-try
 
     # ------------------------------------------------------------------ guards
     def _reject_reason(self, request: CrawlRequest) -> str | None:
@@ -296,7 +385,9 @@ class CrawlService:
             resolved = await self._resolve_host(host)
         except (OSError, UnicodeError) as exc:
             logger.warning("DNS resolution failed for %s (%s): %s", url, host, exc)
-            return f"blocked: could not resolve {host!r} ({exc.__class__.__name__})"
+            return (
+                f"Could not resolve {host} (DNS lookup failed; check the address or your network)"
+            )
         for raw in resolved:
             try:
                 ip = ipaddress.ip_address(raw)
@@ -333,21 +424,58 @@ class CrawlService:
             )
 
         async with self._semaphore:
+            via = "browser"
             try:
-                crawler = await self._ensure_crawler()
-                run_cfg = self._run_config_factory(request)
-                result = await asyncio.wait_for(
-                    crawler.arun(url=request.url, config=run_cfg),
-                    timeout=self.config.request_timeout,
-                )
+                if self._use_browser():
+                    try:
+                        result = await self._run_with(await self._ensure_crawler(), request)
+                        browser_error = _result_error(result)
+                        if is_browser_missing_error(browser_error):
+                            raise RuntimeError(browser_error)
+                    except asyncio.TimeoutError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001 - classified below
+                        if not is_browser_missing_error(str(exc)):
+                            raise
+                        self._mark_browser_missing(str(exc))
+                        await self._recover()
+                        if not self.config.http_fallback:
+                            return CrawlResponse(
+                                url=request.url, error=browser_missing_message(), **_echo(request)
+                            )
+                        via = "http"
+                        result = await self._run_with(await self._ensure_http_crawler(), request)
+                    else:
+                        if self._browser_missing_since is not None:
+                            logger.info("Playwright browser is available again; using it.")
+                        self._browser_missing_since = None
+                else:
+                    via = "http"
+                    result = await self._run_with(await self._ensure_http_crawler(), request)
             except asyncio.TimeoutError:
                 # Per-request timeout: do NOT tear down the shared browser.
                 logger.warning("Crawl timed out for %s", request.url)
-                return CrawlResponse(url=request.url, error="crawl timed out", **_echo(request))
+                return CrawlResponse(url=request.url, error="Page load timed out", **_echo(request))
             except Exception as exc:  # noqa: BLE001 - treated as browser-fatal
                 logger.warning("Crawl failed (recovering) for %s: %s", request.url, exc)
-                await self._recover()
-                return CrawlResponse(url=request.url, error=str(exc), **_echo(request))
+                if via == "browser":
+                    await self._recover()
+                return CrawlResponse(
+                    url=request.url, error=summarize_error(str(exc)), **_echo(request)
+                )
+
+            error = _result_error(result)
+            if error is not None:
+                # Crawl4AI reports page-level failures (HTTP errors, robots.txt,
+                # navigation errors) on the result instead of raising.
+                logger.info("Crawl of %s returned an error: %s", request.url, error)
+                return CrawlResponse(
+                    url=request.url,
+                    error=summarize_error(error),
+                    status=getattr(result, "status_code", None),
+                    fetched_via=via,
+                    **_echo(request),
+                )
 
             self._pages_scraped += 1
             markdown = getattr(getattr(result, "markdown", None), "fit_markdown", "") or ""
@@ -363,8 +491,16 @@ class CrawlService:
                 or request.url,
                 status=getattr(result, "status_code", None),
                 links=_extract_links(result),
+                fetched_via=via,
                 **_echo(request),
             )
+
+    async def _run_with(self, crawler: _Crawler, request: CrawlRequest) -> object:
+        run_cfg = self._run_config_factory(request)
+        return await asyncio.wait_for(
+            crawler.arun(url=request.url, config=run_cfg),
+            timeout=self.config.request_timeout,
+        )
 
     def run_coroutine(self, coro) -> "Future":
         """Schedule ``coro`` on the service loop; return its concurrent Future.
@@ -414,6 +550,12 @@ class CrawlService:
                 except Exception as exc:  # noqa: BLE001 - best-effort
                     logger.warning("Error closing crawler on shutdown: %s", exc)
                 self._crawler = None
+            if self._http_crawler is not None:
+                try:
+                    await self._http_crawler.close()
+                except Exception as exc:  # noqa: BLE001 - best-effort
+                    logger.warning("Error closing HTTP crawler on shutdown: %s", exc)
+                self._http_crawler = None
 
         try:
             fut = asyncio.run_coroutine_threadsafe(_shutdown(), self._loop)
