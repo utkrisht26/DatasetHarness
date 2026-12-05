@@ -284,3 +284,46 @@ def test_gateway_healthz_reports_browser_state(tmp_path):
         browser = client.get("/api/healthz").json()["browser"]
     assert browser["state"] in ("missing", "checking")
     assert "executable" not in browser
+
+
+# --------------------------------------------------------------------- live kept pages
+def test_kept_pages_show_while_the_crawl_is_running():
+    import asyncio
+    import threading
+
+    release = threading.Event()
+
+    class _Slow(_HttpCrawler):
+        async def arun(self, url, config=None):
+            if url.endswith("/b"):
+                while not release.is_set():  # hold the crawl open after the seed
+                    await asyncio.sleep(0.01)
+            return await super().arun(url, config)
+
+    browser = _Slow(
+        {
+            "https://ex.com/a": ("# seed page with words", ["https://ex.com/b"]),
+            "https://ex.com/b": ("# second page with words", []),
+        }
+    )
+    with TestClient(_app(browser)) as client:
+        r = client.post(
+            "/api/jobs",
+            json={"url": "https://ex.com/a", "judge": "none", "saturation": False, "max_pages": 5},
+        )
+        job_id = r.json()["job_id"]
+        try:
+            deadline = time.monotonic() + 5
+            live = None
+            while time.monotonic() < deadline:
+                live = client.get(f"/api/jobs/{job_id}").json()
+                if live["n_pages"] >= 1:
+                    break
+                time.sleep(0.02)
+            assert live is not None and live["status"] == "running"
+            assert live["n_pages"] == 1 and live["pages"][0]["url"] == "https://ex.com/a"
+            assert client.get("/api/jobs").json()[0]["n_pages"] == 1
+        finally:
+            release.set()  # never leave the worker blocked, even on failure
+        done = _await_job(client, job_id)
+        assert done["status"] == "succeeded" and done["n_pages"] == 2
