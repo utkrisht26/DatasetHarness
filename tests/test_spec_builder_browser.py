@@ -63,10 +63,8 @@ def browser_app(tmp_path, monkeypatch):
         page.set_default_timeout(5000)
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
-        page.goto("http://adh.test/spec")
-        playwright.expect(
-            page.get_by_role("heading", name="Job Spec Builder", exact=True)
-        ).to_be_visible()
+        page.goto("http://adh.test/runs/new")
+        playwright.expect(page.get_by_role("heading", name="New run", exact=True)).to_be_visible()
         yield page, client, playwright.expect
         context.close()
         browser.close()
@@ -74,15 +72,15 @@ def browser_app(tmp_path, monkeypatch):
 
 
 def _import(page, text):
-    page.get_by_role("button", name="Import / preview YAML").click()
-    page.get_by_label("YAML document").fill(text)
-    page.get_by_role("button", name="Apply YAML", exact=True).click()
+    page.get_by_role("button", name="YAML", exact=True).click()
+    page.get_by_label("YAML", exact=True).fill(text)
+    page.get_by_role("button", name="Apply YAML to form", exact=True).click()
 
 
 def test_validate_export_start_and_restart_preserve_settings(browser_app, tmp_path):
     page, client, expect = browser_app
-    page.get_by_role("button", name="Validate & review", exact=True).click()
-    expect(page.get_by_role("heading", name="Resolve 3 validation issues")).to_be_visible()
+    page.get_by_role("button", name="Validate and review", exact=True).click()
+    expect(page.get_by_text("Fix 3 problems before starting", exact=True)).to_be_visible()
     assert client.get("/api/runs").json() == []
 
     draft = client.get("/api/specs/schema").json()["defaults"]
@@ -104,11 +102,11 @@ def test_validate_export_start_and_restart_preserve_settings(browser_app, tmp_pa
     page.get_by_label("Job name", exact=False).fill("Temporary")
     page.get_by_role("button", name="Restore draft", exact=True).click()
     expect(page.get_by_label("Job name", exact=False)).to_have_value("Builder acceptance")
-    page.get_by_role("button", name="Validate & review", exact=True).click()
+    page.get_by_role("button", name="Validate and review", exact=True).click()
     expect(page.get_by_role("button", name="Start discovery", exact=True)).to_be_enabled()
 
     with page.expect_download() as download:
-        page.get_by_role("button", name="Export YAML", exact=True).click()
+        page.get_by_role("button", name="Download YAML", exact=True).click()
     path = tmp_path / "exported.yaml"
     download.value.save_as(path)
     exported = yaml.safe_load(path.read_text())
@@ -117,7 +115,9 @@ def test_validate_export_start_and_restart_preserve_settings(browser_app, tmp_pa
     assert exported["limits"] == draft["limits"]
 
     page.get_by_role("button", name="Start discovery", exact=True).click()
-    page.wait_for_url("**/runs/*")
+    page.wait_for_url(
+        lambda url: "/runs/run_" in url or ("/runs/" in url and not url.endswith("/new"))
+    )
     run_id = page.url.rsplit("/", 1)[-1]
     _await_status(client, run_id, "awaiting_approval")
     saved = client.get(f"/api/runs/{run_id}/spec").json()
@@ -128,10 +128,10 @@ def test_validate_export_start_and_restart_preserve_settings(browser_app, tmp_pa
     client.post(f"/api/runs/{run_id}/cancel")
     _await_status(client, run_id, "cancelled")
     page.goto(f"http://adh.test/runs/{run_id}/edit")
-    expect(page.get_by_role("heading", name="Edit & restart job")).to_be_visible()
+    expect(page.get_by_role("heading", name="Edit and run again")).to_be_visible()
     page.get_by_label("Job name", exact=False).fill("Revised builder job")
-    page.get_by_role("button", name="Validate & review", exact=True).click()
-    page.get_by_role("button", name="Restart with changes", exact=True).click()
+    page.get_by_role("button", name="Validate and review", exact=True).click()
+    page.get_by_role("button", name="Start new run", exact=True).click()
     page.wait_for_url(lambda url: "/runs/" in url and not url.endswith("/edit"))
     new_id = page.url.rsplit("/", 1)[-1]
     assert new_id != run_id
@@ -143,10 +143,8 @@ def test_invalid_imports_and_incompatible_schema_are_repairable(browser_app):
     page, client, expect = browser_app
     page.get_by_label("Job name", exact=False).fill("Keep my draft")
     _import(page, "name: [")
-    expect(
-        page.get_by_role("heading", name="Resolve 1 validation issue", exact=True)
-    ).to_be_visible()
-    page.get_by_role("button", name="Guided form").click()
+    expect(page.get_by_text("Fix 1 problem before starting", exact=True)).to_be_visible()
+    page.get_by_role("button", name="Form", exact=True).click()
     expect(page.get_by_label("Job name", exact=False)).to_have_value("Keep my draft")
 
     draft = client.get("/api/specs/schema").json()["defaults"]
@@ -160,20 +158,19 @@ def test_invalid_imports_and_incompatible_schema_are_repairable(browser_app):
     )
     _import(page, yaml.safe_dump(draft))
     expect(page.locator("#spec-record_schema_ref-errors")).to_contain_text("record_schema_ref")
-    page.get_by_label("Use record settings for").select_option("text")
-    page.get_by_role("button", name="Validate & review", exact=True).click()
+    page.get_by_role("button", name="Text / question answering", exact=True).click()
+    page.get_by_role("button", name="Validate and review", exact=True).click()
     expect(page.get_by_role("button", name="Start discovery", exact=True)).to_be_enabled()
 
-    page.locator("summary").filter(has_text="Budgets & identifiers").click()
     page.get_by_label("Maximum LLM tokens", exact=False).fill("-1")
-    page.get_by_role("button", name="Validate spec", exact=True).click()
+    page.get_by_role("button", name="Validate", exact=True).click()
     expect(page.locator("#spec-limits-max_llm_tokens-errors")).not_to_be_empty()
     assert client.get("/api/runs").json() == []
 
 
 def test_layout_and_contract_coverage(browser_app, tmp_path):
     page, client, expect = browser_app
-    # Hidden sections still render every field from the server contract.
+    # Every field from the server contract is rendered.
     properties = client.get("/api/specs/schema").json()["json_schema"]["properties"]
     for name in properties:
         assert page.locator(f"#spec-{name}").count() == 1, name
@@ -191,14 +188,14 @@ def test_layout_and_contract_coverage(browser_app, tmp_path):
                 theme,
                 width,
             )
-            assert page.locator(".app-content").evaluate(
-                "el => el.scrollWidth <= el.clientWidth"
-            ), (theme, width)
+            assert page.locator(".main").evaluate("el => el.scrollWidth <= el.clientWidth"), (
+                theme,
+                width,
+            )
             page.screenshot(path=str(artifacts / f"spec-{theme}-{width}.png"))
     # Structured JSON editor rejects syntax errors without losing the draft.
-    page.locator("summary").filter(has_text="Generation & diversity").click()
     page.get_by_label("Generation parameters (JSON)", exact=True).fill('{"temperature":')
-    page.get_by_role("button", name="Validate spec", exact=True).click()
+    page.get_by_role("button", name="Validate", exact=True).click()
     expect(page.locator("#spec-generation_params-errors")).to_contain_text("Enter valid JSON")
     assert (
         json.loads(page.evaluate("localStorage.getItem('adh_jobspec_draft_v1')") or "null") is None
