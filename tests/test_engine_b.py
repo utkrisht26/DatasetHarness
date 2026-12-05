@@ -398,3 +398,7 @@ def test_engine_b_attaches_quality_report(minimal_spec_dict, tmp_path):
     assert summary["quality"]["total_records"] == result.n_records
     md = tmp_path / "dataset" / "quality_report.md"
     assert md.exists() and "| total_records |" in md.read_text()
+    # the summary lists what the build wrote, with sizes, for the console
+    assert summary["dataset_dir"] == str(tmp_path / "dataset")
+    files = {f["path"]: f for f in summary["files"]}
+    assert files["quality_report.md"]["bytes"] == md.stat().st_size
