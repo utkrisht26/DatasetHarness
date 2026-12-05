@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any
 
+from adh.llm.prompts.discovery import DISCOVERY_REVIEW_HINT
+
 RESEARCH_TOOLS = frozenset({"submit_search_plan", "web_search", "dataset_search", "sample_dataset"})
 
 
@@ -72,11 +74,7 @@ class DiscoveryResearchState:
         if not pending:
             return ""
         files = "; ".join(f"/{path} ({count} result(s))" for path, count in pending[:8])
-        return (
-            f"Unreviewed search results: {files}. Read these nonempty files with read_file "
-            "before searching again. Skip zero-result files; file numbers are not relevance ranks. "
-            "Use the available candidates to finish your report, noting any coverage gaps."
-        )
+        return DISCOVERY_REVIEW_HINT.format(files=files)
 
     def start_batch(self, operation_id: str, calls: list[dict[str, Any]]) -> None:
         tracked = [call for call in calls if call["name"] in RESEARCH_TOOLS | {"read_file"}]

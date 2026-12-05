@@ -23,15 +23,12 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from adh.llm import UsageTracker
+from adh.llm.prompts import JUDGE_DEFAULT_RUBRIC, render_judge_prompt
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_DIMENSIONS = ("helpfulness", "correctness", "clarity")
-DEFAULT_RUBRIC = (
-    "Rate the response on each dimension from 0 (unusable) to 5 (excellent). "
-    "Judge only quality and correctness for the given input; do NOT reward length or "
-    "verbosity. A concise correct answer must score at least as high as a long one."
-)
+DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
@@ -173,16 +170,7 @@ def _judge_prompt(
     dimensions: tuple[str, ...],
     reference: str | None = None,
 ) -> str:
-    keys = ", ".join(f'"{d}": <0-5>' for d in dimensions)
-    reference_block = (
-        f"\n\nREFERENCE (gold answer — grade the RESPONSE's correctness against it):\n{reference}"
-        if reference
-        else ""
-    )
-    return (
-        f"INPUT:\n{input}\n\nRESPONSE:\n{output}{reference_block}\n\n"
-        f"Score the RESPONSE. Return ONLY a JSON object: {{{keys}}}."
-    )
+    return render_judge_prompt(input, output, dimensions, reference=reference)
 
 
 # ------------------------------------------------------------------ position-swap

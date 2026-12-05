@@ -1,22 +1,10 @@
-"""Prompt templates for LLM-backed components, kept in one place.
+"""Source-discovery prompts: the deep research agent, its web-scout subagent, and the
+mid-run nudges (unreviewed-results hint, budget line, report-correction messages).
 
-Each prompt is a plain ``str.format`` template; the placeholders it expects are noted
-above it. Centralising prompts here keeps wording reviewable, versionable, and reusable
-across the harness (relevance judging now; discovery reasoning and Engine-B judging
-later) instead of scattering string literals through the modules that call models.
+Used by :mod:`adh.discovery.deep_agent` and :mod:`adh.discovery.research`.
 """
 
 from __future__ import annotations
-
-# Relevance judge — adh.channels.web.internal.relevance.LlmRelevanceJudge.
-# Placeholders: {query} (the topic / aspect vocabulary), {content} (page text, may be
-# truncated). The reply is parsed for the first number in [0, 1].
-RELEVANCE_JUDGE = (
-    "You are judging whether a web page is on-topic for a data-collection task.\n"
-    "Topic: {query}\n\n"
-    'Page content (may be truncated):\n"""\n{content}\n"""\n\n'
-    "Reply with ONLY a number from 0.0 (irrelevant) to 1.0 (highly relevant)."
-)
 
 # Discovery deep agent — adh.discovery.deep_agent.DeepAgentDiscoveryAgent.
 # System prompt for the create_deep_agent research loop. No placeholders; the
@@ -109,4 +97,45 @@ DISCOVERY_WEB_SCOUT = (
     "identify and report the most promising pages with their URLs, titles, snippets, and any\n"
     "license or date hints. Be selective — a short list of on-topic, crawlable pages beats\n"
     "an exhaustive dump."
+)
+
+# web-scout subagent description — what the parent agent reads when deciding to delegate.
+DISCOVERY_WEB_SCOUT_DESCRIPTION = (
+    "Focused web reconnaissance for one aspect: runs diverse web searches "
+    "and reports the most promising candidate pages."
+)
+
+# Unreviewed-results hint — appended to tool results, to the system message on every
+# model call, and to empty-report rejections while nonempty search files are unread.
+# Placeholder: {files} ("/path (N result(s)); ..." for up to eight pending files).
+DISCOVERY_REVIEW_HINT = (
+    "Unreviewed search results: {files}. Read these nonempty files with read_file "
+    "before searching again. Skip zero-result files; file numbers are not relevance ranks. "
+    "Use the available candidates to finish your report, noting any coverage gaps."
+)
+
+# Budget line appended to every tool result as "[budget] <line>".
+# Placeholders: {used}, {budget} (tokens), {marker} (DISCOVERY_BUDGET_WRAP_UP once
+# spend reaches 70% of the budget, else "").
+DISCOVERY_BUDGET_STATUS = "discovery token budget: {used}/{budget} used{marker}"
+DISCOVERY_BUDGET_WRAP_UP = " — WRAP UP NOW and emit your DiscoveryReport."
+
+# DiscoveryReport rejected because the model ended its turn without a valid report.
+# Placeholders: {detail} (validation errors), {goal} (the dataset goal text).
+DISCOVERY_REPORT_RETRY_COMPLETION = (
+    "DiscoveryReport rejected: {detail}\n\n"
+    "Dataset goal: {goal}\n"
+    "Continue the existing research conversation, then call DiscoveryReport again."
+)
+
+# DiscoveryReport rejected because its arguments failed validation.
+# Placeholder: {detail} (validation errors).
+DISCOVERY_REPORT_RETRY_ARGUMENTS = (
+    "DiscoveryReport rejected: {detail}. "
+    "Call DiscoveryReport once with corrected arguments. Include separate top-level "
+    "aspects and sources arrays of objects. Keep topic a short label; do not put "
+    "serialized JSON or the source list inside a string. Reuse the existing research "
+    "and candidates; correct the report without repeating completed searches. "
+    "If no suitable external sources exist, explicitly pass sources=[] and explain "
+    "the coverage gap in notes."
 )

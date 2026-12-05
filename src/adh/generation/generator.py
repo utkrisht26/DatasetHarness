@@ -28,7 +28,11 @@ from adh.llm import UsageTracker
 from adh.provenance import approx_token_count, sha256_prefixed
 
 from .models import Candidate, SeedPoint, make_candidate_id
-from .prompts import generation_prompt, system_prompt
+from adh.llm.prompts import (
+    GENERATION_JSON_CORRECTION,
+    generation_system_prompt,
+    render_generation_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -167,10 +171,7 @@ class HeuristicGenerator:
 # --------------------------------------------------------------------- llm
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
-_CORRECTION = (
-    "Your previous reply was not valid JSON. Respond again with ONLY the JSON "
-    "object — no prose, no markdown fences."
-)
+_CORRECTION = GENERATION_JSON_CORRECTION
 
 # A reasoning model can spend its whole completion budget thinking and return no
 # (or half-written) content (finish_reason "length"). Re-asking at the same budget
@@ -202,8 +203,8 @@ class LlmGenerator:
         from langchain_core.messages import HumanMessage, SystemMessage
 
         grounding = _grounding_text(seed, store)[: self.max_grounding_chars]
-        sys = system_prompt()
-        human = generation_prompt(seed, spec, grounding=grounding)
+        sys = generation_system_prompt()
+        human = render_generation_prompt(seed, spec, grounding=grounding)
         gen_params = _invoke_params(spec.generation_params)
         response = self._model.invoke(
             [SystemMessage(content=sys), HumanMessage(content=human)], **gen_params
