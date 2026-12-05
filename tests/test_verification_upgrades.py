@@ -98,8 +98,15 @@ class RecordingJudge:
         self.results = list(results)
         self.calls: list[dict] = []
 
-    def evaluate(self, *, input, output, rubric, dimensions, reference=None):
-        self.calls.append({"input": input, "output": output, "reference": reference})
+    def evaluate(self, *, input, output, rubric, dimensions, reference=None, response_first=False):
+        self.calls.append(
+            {
+                "input": input,
+                "output": output,
+                "reference": reference,
+                "response_first": response_first,
+            }
+        )
         result = self.results.pop(0)
         if isinstance(result, PanelResult):
             return result
@@ -123,12 +130,29 @@ def test_swap_panel_calls_inner_twice_with_swapped_presentation():
     dims = ("helpfulness", "correctness", "clarity")
     panel.evaluate(input="the question", output="the answer", rubric="r", dimensions=dims)
     assert len(judge.calls) == 2
-    # canonical pass
-    assert judge.calls[0]["input"] == "the question"
-    assert judge.calls[0]["output"] == "the answer"
-    # presentation-order-swapped pass
-    assert judge.calls[1]["input"] == "the answer"
-    assert judge.calls[1]["output"] == "the question"
+    # Roles never swap: the answer is always graded as the answer to the question.
+    for call in judge.calls:
+        assert call["input"] == "the question"
+        assert call["output"] == "the answer"
+    # Only the presentation order changes on the second pass.
+    assert [c["response_first"] for c in judge.calls] == [False, True]
+
+
+def test_swap_panel_single_pass_when_inner_cannot_reorder():
+    class FixedOrderJudge:
+        model_id = "fake:fixed"
+        calls = 0
+
+        def evaluate(self, *, input, output, rubric, dimensions, reference=None):
+            FixedOrderJudge.calls += 1
+            return PanelResult(scores={d: 4.0 for d in dimensions}, models=(self.model_id,))
+
+    dims = ("helpfulness",)
+    result = SwapConsistencyPanel(FixedOrderJudge()).evaluate(
+        input="q", output="a", rubric="r", dimensions=dims
+    )
+    assert FixedOrderJudge.calls == 1
+    assert result.scores == {"helpfulness": 4.0}
 
 
 def test_swap_panel_averages_scores_across_both_orders():
@@ -201,12 +225,14 @@ def test_position_bias_is_cancelled_by_swapping():
     pans the other; the swap wrapper averages both passes into an order-stable score."""
 
     class SlotBiasedJudge:
-        """Flatters whichever text is longer sits in the input slot — pure slot bias."""
+        """Flatters whichever block is shown first — pure slot bias."""
 
         model_id = "biased:slot"
 
-        def evaluate(self, *, input, output, rubric, dimensions, reference=None):
-            score = 5.0 if len(input) > len(output) else 1.0
+        def evaluate(
+            self, *, input, output, rubric, dimensions, reference=None, response_first=False
+        ):
+            score = 1.0 if response_first else 5.0
             return PanelResult(
                 scores={d: float(score) for d in dimensions}, models=(self.model_id,)
             )
@@ -260,10 +286,9 @@ def test_heuristic_judge_accepts_and_ignores_reference():
 
 def test_llm_prompt_includes_reference_block_only_when_present():
     without = _judge_prompt("q", "a", "rubric", ("helpfulness",))
-    assert "REFERENCE" not in without
+    assert "<reference>" not in without
     with_ref = _judge_prompt("q", "a", "rubric", ("helpfulness",), reference="gold answer")
-    assert "gold answer" in with_ref
-    assert "REFERENCE" in with_ref
+    assert "<reference>\ngold answer\n</reference>" in with_ref
 
 
 # ------------------------------------------------------------------ build_judge wiring

@@ -5,7 +5,7 @@ One module per job, each constant documented with its placeholders and caller:
 * :mod:`.discovery`  — source-discovery deep agent, web-scout subagent, mid-run nudges
 * :mod:`.relevance`  — crawl-time page relevance judge
 * :mod:`.generation` — record generator (system, per-seed prompt, JSON correction)
-* :mod:`.judge`      — LLM-jury rubric and scoring prompt
+* :mod:`.judge`      — LLM-jury system rules, rubric handling and scoring prompt
 
 Templates are plain ``str.format`` strings (or small render functions where the prompt
 is assembled from parts). Not here, by design: tool docstrings, Pydantic ``Field``
@@ -42,7 +42,17 @@ from .generation import (
     generation_system_prompt,
     render_generation_prompt,
 )
-from .judge import JUDGE_DEFAULT_RUBRIC, JUDGE_REFERENCE_BLOCK, JUDGE_USER, render_judge_prompt
+from .judge import (
+    JUDGE_DEFAULT_RUBRIC,
+    JUDGE_REFERENCE_BLOCK,
+    JUDGE_RUBRIC_SECTION,
+    JUDGE_SYSTEM,
+    JUDGE_USER,
+    JUDGE_USER_RESPONSE_FIRST,
+    render_judge_prompt,
+    render_judge_system,
+    rubric_dimensions,
+)
 from .relevance import RELEVANCE_JUDGE
 
 __all__ = [
@@ -65,10 +75,15 @@ __all__ = [
     "GENERATION_SYSTEM",
     "JUDGE_DEFAULT_RUBRIC",
     "JUDGE_REFERENCE_BLOCK",
+    "JUDGE_RUBRIC_SECTION",
+    "JUDGE_SYSTEM",
     "JUDGE_USER",
+    "JUDGE_USER_RESPONSE_FIRST",
     "RELEVANCE_JUDGE",
     "generation_shape_instructions",
     "generation_system_prompt",
     "render_generation_prompt",
     "render_judge_prompt",
+    "render_judge_system",
+    "rubric_dimensions",
 ]

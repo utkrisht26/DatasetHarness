@@ -25,6 +25,8 @@ from adh.contract import JobSpec, VerifiabilityTier
 from adh.generation import Candidate
 from adh.verifiers import run_verifier
 
+from adh.llm.prompts import rubric_dimensions
+
 from .jury import DEFAULT_DIMENSIONS, DEFAULT_RUBRIC, HeuristicJudge, JudgePanel
 from .models import STAGE_JURY, STAGE_QUALITY, STAGE_VERIFIER, Verdict
 from .quality import QualityFilter
@@ -48,6 +50,10 @@ class VerificationRouter:
         self.judge = self.judge or HeuristicJudge()
         if not self.rubric:
             self.rubric = self._load_rubric() or DEFAULT_RUBRIC
+        # Ask the judges for the dimensions the rubric defines, so every requested
+        # score has a definition. Explicitly passed dimensions win.
+        if self.dimensions == DEFAULT_DIMENSIONS and (defined := rubric_dimensions(self.rubric)):
+            self.dimensions = defined
 
     def verify(self, candidate: Candidate) -> Verdict:
         # 0. structural sanity — an empty input is never a valid record
