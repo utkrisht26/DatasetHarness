@@ -79,3 +79,5 @@ class CrawlResponse:
     depth: int = 0
     relevance_score: float | None = None
     fetched_at: float | None = None
+    # "browser" (Playwright) or "http" (browserless fallback); None for guard rejects.
+    fetched_via: str | None = None

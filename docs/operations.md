@@ -150,10 +150,25 @@ uv pip install -e '.[all]'     # + Crawl4AI, deepagents, huggingface_hub adapter
 .venv/bin/python -m playwright install chromium  # browser used by Crawl4AI
 ```
 
-Install Chromium once before live web acquisition, and rerun that command after
-upgrading Playwright. Installing the Python packages alone does not install the
-matching browser executable. A `BrowserType.launch: Executable doesn't exist`
-error means acquisition cannot open pages, even when discovery found sources.
+Each Playwright release expects one exact Chromium build (for example Playwright
+1.60 expects `chromium-1223`). Installing the Python packages alone does not
+download it, and running `playwright install` from a different Python (another
+venv, a global `pip`, or before a Playwright upgrade) installs the wrong build.
+Always install with the server's own interpreter:
+
+```bash
+.venv/bin/python -m playwright install chromium          # macOS / Linux
+.venv\Scripts\python -m playwright install chromium      # Windows
+uv run adh install-browser                                # same thing, then verifies it
+```
+
+`adh serve` checks this at startup and, unless `--no-browser-install` or
+`ADH_AUTO_INSTALL_BROWSER=0` is set, installs the matching build in the
+background with its own interpreter. `/api/healthz` reports the result under
+`browser`, and the console shows a banner with the exact command while it is
+missing. Until the browser is available the crawler falls back to plain HTTP
+fetches (no JavaScript), and a crawl whose every page fails ends `failed` with a
+one-line reason instead of `succeeded` with zero pages.
 
 ## Observability
 

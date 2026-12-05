@@ -49,6 +49,9 @@ def build_crawl_router(service: "CrawlServiceApp") -> APIRouter:
                         duration=_duration(record),
                         saturated=record.saturated,
                         created_at=record.created_at,
+                        pages_failed=record.pages_failed,
+                        error=record.error,
+                        warning=record.warning,
                     )
                 )
         summaries.sort(key=lambda s: s.created_at, reverse=True)
@@ -85,6 +88,8 @@ def build_crawl_router(service: "CrawlServiceApp") -> APIRouter:
                 completed_at=record.completed_at,
                 duration=_duration(record),
                 pages_fetched=record.pages_fetched,
+                pages_failed=record.pages_failed,
+                warning=record.warning,
             )
 
     @router.post("/jobs/{job_id}/cancel")

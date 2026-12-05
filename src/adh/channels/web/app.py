@@ -35,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from adh.llm import DEFAULT_CHAT_MODEL, UsageTracker
 from adh.orchestration.saturation import SaturationTracker
 
+from .browser_setup import summarize_error
 from .channel import Crawl4AIContentFetcher, FetchedPage
 from .internal.contracts import CrawlRequest, CrawlResponse
 from .internal.policy import assemble_policy
@@ -103,6 +104,10 @@ class JobOut(BaseModel):
     completed_at: float | None = None
     duration: float = 0.0
     pages_fetched: int = 0
+    pages_failed: int = 0
+    # Plain-words caveat on a job that finished but not cleanly (some pages failed,
+    # or pages were fetched without a browser).
+    warning: str | None = None
 
 
 class JobSummaryOut(BaseModel):
@@ -114,6 +119,9 @@ class JobSummaryOut(BaseModel):
     duration: float
     saturated: bool
     created_at: float
+    pages_failed: int = 0
+    error: str | None = None
+    warning: str | None = None
 
 
 @dataclass
@@ -130,6 +138,11 @@ class _JobRecord:
     started_at: float | None = None
     completed_at: float | None = None
     pages_fetched: int = 0
+    pages_failed: int = 0
+    # Fetches that produced a page outcome other than an error (kept/dropped/pruned).
+    pages_loaded: int = 0
+    first_error: str | None = None
+    warning: str | None = None
     events: list[dict] = field(default_factory=list)
 
     def __post_init__(self):
@@ -206,15 +219,8 @@ class CrawlServiceApp:
                 return
             record.status = "running"
             record.started_at = time.time()
-            record.events.append(
-                {
-                    "timestamp": time.time(),
-                    "url": record.request.url,
-                    "verdict": "running",
-                    "metadata": {"depth": 0},
-                }
-            )
-            record.pages_fetched = 1
+            # No seed "running" event here: the router emits one per fetch (seed
+            # included), so adding one here showed the seed as running twice.
 
         req = record.request
         try:
@@ -245,9 +251,26 @@ class CrawlServiceApp:
                 return True
 
             def on_event(verdict: str, url: str, metadata: dict):
+                fallback = self._fallback_reason()
                 with record._lock:
                     if verdict == "running":
                         record.pages_fetched += 1
+                    elif verdict == "failed":
+                        record.pages_failed += 1
+                        if record.first_error is None:
+                            record.first_error = metadata.get("error")
+                    elif verdict in ("kept", "dropped", "pruned"):
+                        record.pages_loaded += 1
+                    if fallback and record.warning is None:
+                        record.warning = fallback
+                        record.events.append(
+                            {
+                                "timestamp": time.time(),
+                                "url": url,
+                                "verdict": "warning",
+                                "metadata": {"reason": fallback},
+                            }
+                        )
                     record.events.append(
                         {
                             "timestamp": time.time(),
@@ -284,11 +307,11 @@ class CrawlServiceApp:
             )
             with record._lock:
                 record.pages = pages
-                record.status = "cancelled" if record.cancelled else "succeeded"
+                self._finish(record)
         except Exception as exc:  # noqa: BLE001 - job failure must not kill the worker
             logger.exception("crawl job %s failed", job_id)
             with record._lock:
-                record.error = str(exc)
+                record.error = summarize_error(str(exc))
                 record.status = "failed"
                 record.events.append(
                     {
@@ -296,7 +319,7 @@ class CrawlServiceApp:
                         "url": req.url,
                         "verdict": "failed",
                         "metadata": {
-                            "error": str(exc),
+                            "error": record.error,
                             "reason": "Job execution failed",
                         },
                     }
@@ -304,6 +327,36 @@ class CrawlServiceApp:
         finally:
             with record._lock:
                 record.completed_at = time.time()
+
+    @staticmethod
+    def _finish(record: _JobRecord) -> None:
+        """Pick the terminal status from what actually happened (caller holds the lock).
+
+        A job whose every fetch failed is *failed*, not succeeded with 0 pages; a
+        job that kept pages but lost some fetches succeeds with a warning.
+        """
+        if record.cancelled:
+            record.status = "cancelled"
+            return
+        if not record.pages and record.pages_failed and not record.pages_loaded:
+            reason = record.first_error or "The page could not be loaded"
+            if record.pages_failed == 1:
+                record.error = reason
+            else:
+                record.error = f"All {record.pages_failed} pages failed to load. {reason}"
+            record.status = "failed"
+            return
+        record.status = "succeeded"
+        if record.pages_failed:
+            note = (
+                f"{record.pages_failed} of {record.pages_fetched} pages failed to load "
+                f"(first error: {record.first_error})."
+            )
+            record.warning = f"{note} {record.warning}" if record.warning else note
+
+    def _fallback_reason(self) -> str | None:
+        service = getattr(self.fetcher, "_service", None)
+        return getattr(service, "fallback_reason", None) if service is not None else None
 
     def _make_judge(self, req: CrawlJobRequest) -> RelevanceJudge:
         if req.judge == "bm25":
