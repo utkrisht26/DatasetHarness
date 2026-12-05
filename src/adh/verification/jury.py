@@ -16,6 +16,7 @@ them; :class:`SwapConsistencyPanel` wraps any panel to cancel position bias.
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import re
@@ -23,17 +24,14 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from adh.llm import UsageTracker
+from adh.llm.prompts import JUDGE_DEFAULT_RUBRIC, render_judge_prompt, render_judge_system
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_DIMENSIONS = ("helpfulness", "correctness", "clarity")
-DEFAULT_RUBRIC = (
-    "Rate the response on each dimension from 0 (unusable) to 5 (excellent). "
-    "Judge only quality and correctness for the given input; do NOT reward length or "
-    "verbosity. A concise correct answer must score at least as high as a long one."
-)
+DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
-_JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
+_THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -138,24 +136,36 @@ class LlmJuryPanel:
         rubric: str,
         dimensions: tuple[str, ...],
         reference: str | None = None,
+        response_first: bool = False,
     ) -> PanelResult:
         from langchain_core.messages import HumanMessage, SystemMessage
 
-        prompt = _judge_prompt(input, output, rubric, dimensions, reference=reference)
+        system = render_judge_system(rubric)
+        prompt = _judge_prompt(
+            input, output, rubric, dimensions, reference=reference, response_first=response_first
+        )
         per_dim: dict[str, list[float]] = {d: [] for d in dimensions}
         used: list[str] = []
         for model_id, model in self._judges.items():
             try:
                 response = model.invoke(
-                    [SystemMessage(content=rubric or DEFAULT_RUBRIC), HumanMessage(content=prompt)]
+                    [SystemMessage(content=system), HumanMessage(content=prompt)]
                 )
             except Exception as exc:  # noqa: BLE001 - a flaky judge drops out of the panel
-                logger.warning("judge %s failed: %s", model_id, exc)
+                logger.warning("judge %s dropped out of the panel: call failed: %s", model_id, exc)
                 continue
             if self.usage is not None:
                 self.usage.add_message(response)
-            scores = _parse_scores(_text(response), dimensions)
+            text = _text(response)
+            scores = _parse_scores(text, dimensions)
             if scores is None:
+                logger.warning(
+                    "judge %s dropped out of the panel: reply had no JSON object with all of "
+                    "%s; reply head: %.200r",
+                    model_id,
+                    list(dimensions),
+                    text[:200],
+                )
                 continue
             used.append(model_id)
             for d in dimensions:
@@ -172,16 +182,12 @@ def _judge_prompt(
     rubric: str,
     dimensions: tuple[str, ...],
     reference: str | None = None,
+    *,
+    response_first: bool = False,
 ) -> str:
-    keys = ", ".join(f'"{d}": <0-5>' for d in dimensions)
-    reference_block = (
-        f"\n\nREFERENCE (gold answer — grade the RESPONSE's correctness against it):\n{reference}"
-        if reference
-        else ""
-    )
-    return (
-        f"INPUT:\n{input}\n\nRESPONSE:\n{output}{reference_block}\n\n"
-        f"Score the RESPONSE. Return ONLY a JSON object: {{{keys}}}."
+    """Human message for one judge call (``rubric`` goes in the system message)."""
+    return render_judge_prompt(
+        input, output, dimensions, reference=reference, response_first=response_first
     )
 
 
@@ -190,14 +196,18 @@ def _judge_prompt(
 class SwapConsistencyPanel:
     """Position-bias mitigation (PHASE0-CONTRACT §0.2 "position-swapped pairwise").
 
-    Wraps any :class:`JudgePanel` and scores every item twice — once with the
-    input/response pair presented in canonical order and once with the presentation
-    order swapped — then returns the per-dimension mean. Averaging cancels a judge's
-    systematic preference for whichever text occupies a given prompt slot; a judge
-    that flatters one order and pans the other lands on the same middle score either
-    way. A pass that abstains (empty ``models``) contributes nothing to the average;
-    if both abstain the wrapper abstains too. The deterministic :class:`HeuristicJudge`
-    has no slot preference, so ``build_judge`` never wraps it.
+    Wraps any :class:`JudgePanel` and scores every item twice — once with the INPUT
+    block shown before the RESPONSE block and once with the RESPONSE shown first —
+    then returns the per-dimension mean. The roles never change: the response is
+    always graded as the answer to the input; only where each block sits in the
+    prompt moves. Averaging cancels a judge's preference for a prompt slot.
+
+    The second pass needs an inner panel whose ``evaluate`` accepts
+    ``response_first``; an inner panel without it is called once, since there is no
+    second presentation to ask for. A pass that abstains (empty ``models``)
+    contributes nothing to the average; if both abstain the wrapper abstains too.
+    The deterministic :class:`HeuristicJudge` has no slot preference, so
+    ``build_judge`` never wraps it.
     """
 
     inner: JudgePanel
@@ -211,22 +221,12 @@ class SwapConsistencyPanel:
         dimensions: tuple[str, ...],
         reference: str | None = None,
     ) -> PanelResult:
-        passes = [
-            self.inner.evaluate(
-                input=input,
-                output=output,
-                rubric=rubric,
-                dimensions=dimensions,
-                reference=reference,
-            ),
-            self.inner.evaluate(
-                input=output,
-                output=input,
-                rubric=rubric,
-                dimensions=dimensions,
-                reference=reference,
-            ),
-        ]
+        kwargs = dict(
+            input=input, output=output, rubric=rubric, dimensions=dimensions, reference=reference
+        )
+        passes = [self.inner.evaluate(**kwargs)]
+        if _accepts_response_first(self.inner):
+            passes.append(self.inner.evaluate(**kwargs, response_first=True))
         models: list[str] = []
         for p in passes:
             for m in p.models:
@@ -241,6 +241,16 @@ class SwapConsistencyPanel:
         return PanelResult(scores=mean, models=tuple(models))
 
 
+def _accepts_response_first(panel) -> bool:
+    try:
+        params = inspect.signature(panel.evaluate).parameters
+    except (TypeError, ValueError):
+        return False
+    return "response_first" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def _text(response) -> str:
     content = getattr(response, "content", response)
     if isinstance(content, list):
@@ -249,22 +259,32 @@ def _text(response) -> str:
 
 
 def _parse_scores(text: str, dimensions: tuple[str, ...]) -> dict[str, float] | None:
-    m = _JSON_RE.search(text or "")
-    if not m:
-        return None
-    try:
-        obj = json.loads(m.group(0))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(obj, dict):
-        return None
-    out: dict[str, float] = {}
-    for d in dimensions:
+    """Scores from the first JSON object in ``text`` that carries every dimension.
+
+    ``<think>`` blocks are stripped first. ``None`` (the judge's vote is dropped)
+    when no object has all dimensions as numbers — a missing dimension is a failed
+    reply, not a zero.
+    """
+    cleaned = _THINK_RE.sub("", text or "")
+    decoder = json.JSONDecoder()
+    for start in (i for i, ch in enumerate(cleaned) if ch == "{"):
         try:
-            out[d] = min(5.0, max(0.0, float(obj.get(d, 0))))
+            obj, _ = decoder.raw_decode(cleaned, start)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or not all(d in obj for d in dimensions):
+            continue
+        out: dict[str, float] = {}
+        try:
+            for d in dimensions:
+                value = obj[d]
+                if isinstance(value, bool):
+                    raise TypeError(d)
+                out[d] = min(5.0, max(0.0, float(value)))
         except (TypeError, ValueError):
-            out[d] = 0.0
-    return out
+            continue
+        return out
+    return None
 
 
 def build_judge(spec, *, usage: UsageTracker | None = None) -> JudgePanel:

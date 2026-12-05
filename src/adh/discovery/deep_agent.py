@@ -47,7 +47,12 @@ from adh.llm.response_logging import (
 from adh.llm.prompts import (
     DISCOVERY_AGENT_SYSTEM,
     DISCOVERY_AGENT_TASK,
+    DISCOVERY_BUDGET_STATUS,
+    DISCOVERY_BUDGET_WRAP_UP,
+    DISCOVERY_REPORT_RETRY_ARGUMENTS,
+    DISCOVERY_REPORT_RETRY_COMPLETION,
     DISCOVERY_WEB_SCOUT,
+    DISCOVERY_WEB_SCOUT_DESCRIPTION,
 )
 from adh.search import (
     DatasetRegistry,
@@ -1137,20 +1142,8 @@ class DeepAgentDiscoveryAgent:
                     f"and exhausted {REPORT_VALIDATION_RETRIES} correction retries: {detail}"
                 ) from error
             if kind == "completion":
-                return (
-                    f"DiscoveryReport rejected: {detail}\n\n"
-                    f"Dataset goal: {goal_text(spec)}\n"
-                    "Continue the existing research conversation, then call DiscoveryReport again."
-                )
-            return (
-                f"DiscoveryReport rejected: {detail}. "
-                "Call DiscoveryReport once with corrected arguments. Include separate top-level "
-                "aspects and sources arrays of objects. Keep topic a short label; do not put "
-                "serialized JSON or the source list inside a string. Reuse the existing research "
-                "and candidates; correct the report without repeating completed searches. "
-                "If no suitable external sources exist, explicitly pass sources=[] and explain "
-                "the coverage gap in notes."
-            )
+                return DISCOVERY_REPORT_RETRY_COMPLETION.format(detail=detail, goal=goal_text(spec))
+            return DISCOVERY_REPORT_RETRY_ARGUMENTS.format(detail=detail)
 
         class DiscoveryGuardMiddleware(AgentMiddleware):
             def wrap_model_call(self, request, handler):
@@ -1233,8 +1226,8 @@ class DeepAgentDiscoveryAgent:
             if self.usage is None:
                 return ""
             used = self.usage.total.total_tokens
-            marker = " — WRAP UP NOW and emit your DiscoveryReport." if used >= 0.7 * budget else ""
-            return f"discovery token budget: {used}/{budget} used{marker}"
+            marker = DISCOVERY_BUDGET_WRAP_UP if used >= 0.7 * budget else ""
+            return DISCOVERY_BUDGET_STATUS.format(used=used, budget=budget, marker=marker)
 
         planning_gate = DiscoveryPlanningGate(frozenset(spec.discovery.channels))
         tools = build_discovery_tools(
@@ -1255,10 +1248,7 @@ class DeepAgentDiscoveryAgent:
             subagents.append(
                 {
                     "name": "web-scout",
-                    "description": (
-                        "Focused web reconnaissance for one aspect: runs diverse web searches "
-                        "and reports the most promising candidate pages."
-                    ),
+                    "description": DISCOVERY_WEB_SCOUT_DESCRIPTION,
                     "system_prompt": DISCOVERY_WEB_SCOUT,
                     "tools": [web_search],
                     "middleware": guards,
