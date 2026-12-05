@@ -72,9 +72,12 @@ def test_post_run_pauses_at_awaiting_approval(minimal_spec_dict, tmp_path):
         assert run["plan"] is not None
         assert run["plan"]["sources"]
         assert run["metrics"]["cost_usd"] is None
-        # and it appears in the list view
+        # and it appears in the list view, with its spend and no dataset yet
         listed = client.get("/api/runs").json()
         assert [x["run_id"] for x in listed] == [run_id]
+        assert listed[0]["metrics"] == run["metrics"]
+        assert listed[0]["records"] is None
+        assert listed[0]["build_metrics"] is None
 
 
 def test_run_events_are_durable_ordered_and_pollable(minimal_spec_dict, tmp_path):
@@ -382,6 +385,13 @@ def test_build_endpoint_produces_a_dataset(minimal_spec_dict, tmp_path):
 
         final = _await_status(client, run_id, "succeeded")  # BUILDING is transient
         assert any("engine B build finished" in n for n in final["notes"])
+        # the summary says what was written, and the list row carries the outcome
+        written = {f["path"] for f in summary["files"]}
+        assert "quality_report.md" in written
+        assert all(f["bytes"] >= 0 for f in summary["files"])
+        row = next(x for x in client.get("/api/runs").json() if x["run_id"] == run_id)
+        assert row["records"] == summary["counts"]["total_records"]
+        assert row["build_metrics"]["llm_tokens"] == summary["metrics"]["llm_tokens"]
         # a second build after completion is legal (rebuild), not a conflict
         rebuild = client.post(f"/api/runs/{run_id}/build")
         assert rebuild.status_code == 202

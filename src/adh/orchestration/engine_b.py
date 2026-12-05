@@ -275,6 +275,7 @@ def run_engine_b(
         coverage,
         notes,
         quality=_quality_summary(quality),
+        dataset_dir=dataset_dir,
     )
 
     return EngineBResult(
@@ -760,7 +761,17 @@ def _quality_summary(q: DatasetQualityReport) -> dict:
 
 
 def _write_summary(
-    path, spec, exit_reason, metrics, counts, delivery, coverage, notes, *, quality=None
+    path,
+    spec,
+    exit_reason,
+    metrics,
+    counts,
+    delivery,
+    coverage,
+    notes,
+    *,
+    quality=None,
+    dataset_dir: Path | None = None,
 ) -> None:
     summary = {
         "job_id": spec.job_id or spec.name,
@@ -775,4 +786,31 @@ def _write_summary(
     }
     if quality is not None:
         summary["quality"] = quality
+    if dataset_dir is not None:
+        summary["dataset_dir"] = str(dataset_dir)
+        summary["files"] = _dataset_files(dataset_dir)
     path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+
+def _dataset_files(dataset_dir: Path) -> list[dict]:
+    """What the build wrote, for the console: top-level files one by one, folders rolled up.
+
+    Media layouts can hold thousands of clips, so each subfolder is one entry
+    with its file count and total size instead of a line per asset.
+    """
+    if not dataset_dir.is_dir():
+        return []
+    out: list[dict] = []
+    for entry in sorted(dataset_dir.iterdir(), key=lambda p: p.name):
+        if entry.is_file():
+            out.append({"path": entry.name, "bytes": entry.stat().st_size})
+        elif entry.is_dir():
+            files = [f for f in entry.rglob("*") if f.is_file()]
+            out.append(
+                {
+                    "path": f"{entry.name}/",
+                    "bytes": sum(f.stat().st_size for f in files),
+                    "files": len(files),
+                }
+            )
+    return out

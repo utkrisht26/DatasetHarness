@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import Annotated, Callable
 
 from fastapi import APIRouter, HTTPException, Path as PathParameter, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from adh.contract import JobSpec, JobSpecError, check_job_spec
 from adh.discovery import ApprovalDecision, AutoApprover, DiscoveryAgent, FetchPlan
@@ -453,6 +453,14 @@ class RunSummaryOut(BaseModel):
     error: str | None = None
 
 
+class RunListItemOut(RunSummaryOut):
+    """A row of the runs list: the summary plus what the run spent and produced."""
+
+    metrics: MetricsOut = Field(default_factory=MetricsOut)  # discovery + fetching
+    build_metrics: MetricsOut | None = None  # dataset build spend; null = no dataset yet
+    records: int | None = None  # records in the built dataset; null = no dataset yet
+
+
 class RunOut(RunSummaryOut):
     plan: PlanOut | None = None  # present once discovery has produced one
     metrics: MetricsOut = Field(default_factory=MetricsOut)
@@ -484,6 +492,28 @@ def _summary(record: RunRecord) -> RunSummaryOut:
         updated_at=record.updated_at,
         exit_reason=record.exit_reason,
         error=record.error,
+    )
+
+
+def _list_item(runs: RunsService, record: RunRecord) -> RunListItemOut:
+    """One runs-list row: spend from the run's state, records from its dataset."""
+    state = load_state(runs.store.run_dir(record.run_id), record.job_id)
+    summary = runs.dataset_summary(record.run_id)
+    records = None
+    build_metrics = None
+    if summary is not None:
+        counts = summary.get("counts") or {}
+        total = counts.get("total_records", counts.get("accepted"))
+        records = total if isinstance(total, int) else None
+        try:
+            build_metrics = MetricsOut.model_validate(summary.get("metrics") or {})
+        except ValidationError:  # a malformed summary must not break the whole list
+            build_metrics = None
+    return RunListItemOut(
+        **_summary(record).model_dump(),
+        metrics=MetricsOut(**state.metrics.to_dict()),
+        build_metrics=build_metrics,
+        records=records,
     )
 
 
@@ -534,8 +564,8 @@ def build_runs_router(runs: RunsService) -> APIRouter:
         return _summary(runs.submit(spec))
 
     @router.get("")
-    def list_runs() -> list[RunSummaryOut]:
-        return [_summary(r) for r in runs.list()]
+    def list_runs() -> list[RunListItemOut]:
+        return [_list_item(runs, r) for r in runs.list()]
 
     @router.get("/{run_id}")
     def get_run(run_id: RunIdPath) -> RunOut:
