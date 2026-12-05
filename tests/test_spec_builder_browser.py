@@ -64,9 +64,7 @@ def browser_app(tmp_path, monkeypatch):
         errors = []
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto("http://adh.test/runs/new")
-        playwright.expect(
-            page.get_by_role("heading", name="New run", exact=True)
-        ).to_be_visible()
+        playwright.expect(page.get_by_role("heading", name="New run", exact=True)).to_be_visible()
         yield page, client, playwright.expect
         context.close()
         browser.close()
@@ -117,7 +115,9 @@ def test_validate_export_start_and_restart_preserve_settings(browser_app, tmp_pa
     assert exported["limits"] == draft["limits"]
 
     page.get_by_role("button", name="Start discovery", exact=True).click()
-    page.wait_for_url(lambda url: "/runs/run_" in url or ("/runs/" in url and not url.endswith("/new")))
+    page.wait_for_url(
+        lambda url: "/runs/run_" in url or ("/runs/" in url and not url.endswith("/new"))
+    )
     run_id = page.url.rsplit("/", 1)[-1]
     _await_status(client, run_id, "awaiting_approval")
     saved = client.get(f"/api/runs/{run_id}/spec").json()
@@ -188,9 +188,10 @@ def test_layout_and_contract_coverage(browser_app, tmp_path):
                 theme,
                 width,
             )
-            assert page.locator(".main").evaluate(
-                "el => el.scrollWidth <= el.clientWidth"
-            ), (theme, width)
+            assert page.locator(".main").evaluate("el => el.scrollWidth <= el.clientWidth"), (
+                theme,
+                width,
+            )
             page.screenshot(path=str(artifacts / f"spec-{theme}-{width}.png"))
     # Structured JSON editor rejects syntax errors without losing the draft.
     page.get_by_label("Generation parameters (JSON)", exact=True).fill('{"temperature":')
