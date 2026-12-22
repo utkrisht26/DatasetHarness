@@ -138,7 +138,9 @@ LIVE_MIN_CONTENT_TOKENS = 200
 
 def _live_web_fetcher():
     from adh.channels.web import Crawl4AIContentFetcher
+    from adh.channels.web.internal.service import ServiceConfig
 
+    config = ServiceConfig(http_first=True, host_interval_s=0.5)
     try:
         import rank_bm25  # noqa: F401 - the BM25 judge's backend (the `web` extra)
     except ImportError:
@@ -146,10 +148,11 @@ def _live_web_fetcher():
             "[adh] rank_bm25 missing: followed pages are not relevance-judged",
             file=sys.stderr,
         )
-        return Crawl4AIContentFetcher(min_content_tokens=LIVE_MIN_CONTENT_TOKENS)
+        return Crawl4AIContentFetcher(config=config, min_content_tokens=LIVE_MIN_CONTENT_TOKENS)
     from adh.channels.web.internal.relevance import Bm25RelevanceJudge
 
     return Crawl4AIContentFetcher(
+        config=config,
         judge=Bm25RelevanceJudge(),
         content_threshold=LIVE_CONTENT_THRESHOLD,
         min_content_tokens=LIVE_MIN_CONTENT_TOKENS,

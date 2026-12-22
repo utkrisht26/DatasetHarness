@@ -77,6 +77,22 @@ _DEVELOPER_ENV_NAMES = frozenset(
 
 
 @pytest.fixture(autouse=True)
+def _no_network_lookups(monkeypatch):
+    """Every name resolves to a public address and every robots.txt is open.
+
+    The crawler looks both up before it hands a URL to the (fake) browser, so without
+    this its tests pass or fail with the machine's DNS. Tests about the lookups
+    themselves inject their own resolver or rules.
+    """
+
+    async def resolve(_host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("adh.channels.web.internal.service._default_host_resolver", resolve)
+    monkeypatch.setattr("adh.net.httpfetch._fetch_robots_text", lambda _netloc: "User-agent: *")
+
+
+@pytest.fixture(autouse=True)
 def _isolate_adh_logger():
     """Keep the process-global ``adh`` logger from leaking across tests.
 

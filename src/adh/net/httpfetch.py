@@ -33,6 +33,7 @@ import logging
 import socket
 import threading
 import time
+import urllib.error
 import urllib.request
 import urllib.robotparser
 from collections.abc import Callable, Iterator
@@ -83,6 +84,10 @@ class UrlBlocked(ValueError):
 class PageSkipped(ValueError):
     """A page was politely passed over (robots.txt, HTTP error, not HTML); says why."""
 
+    def __init__(self, reason: str, *, status: int | None = None) -> None:
+        super().__init__(reason)
+        self.status = status
+
 
 class OversizedAssetError(RuntimeError):
     """The asset exceeds its download budget (declared or actual)."""
@@ -122,17 +127,23 @@ def resolve_hostname(hostname: str) -> list[str]:
     return [str(info[4][0]) for info in infos]
 
 
-def uses_proxy(url: str) -> bool:
-    """True when a request to ``url`` leaves through a configured outbound proxy.
+def proxy_for(url: str) -> str | None:
+    """The outbound proxy a request to ``url`` leaves through, if one is configured.
 
     Follows the standard variables (``HTTPS_PROXY``, ``HTTP_PROXY``, ``ALL_PROXY``,
     ``NO_PROXY``) and, where the platform has them, the system settings.
     """
     parts = urlsplit(url)
     proxies = urllib.request.getproxies()
-    if not (proxies.get(parts.scheme) or proxies.get("all")):
-        return False
-    return not urllib.request.proxy_bypass(parts.hostname or "")
+    proxy = proxies.get(parts.scheme) or proxies.get("all")
+    if not proxy or urllib.request.proxy_bypass(parts.hostname or ""):
+        return None
+    return proxy
+
+
+def uses_proxy(url: str) -> bool:
+    """True when the proxy, not this process, connects to the host in ``url``."""
+    return proxy_for(url) is not None
 
 
 def is_internal_name(hostname: str) -> bool:
@@ -197,17 +208,34 @@ class SSRFPolicy:
 
 USER_AGENT = "Mozilla/5.0 (compatible; ADH/0.1; open-dataset-acquisition)"
 _ROBOTS_NAME = "ADH"  # falls back to the "*" rules when a site has none for us
+_NO_RULES = "User-agent: *\nAllow: /"
+
+
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    """Vets every hop, so robots.txt cannot point us at an internal address."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001, PLR0913
+        SSRFPolicy().validate(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _fetch_robots_text(netloc: str) -> str | None:
-    """Best-effort robots.txt fetch for the production loader seam."""
+    """Best-effort robots.txt fetch for the production loader seam.
+
+    ``None`` when no server could be reached. A site that answers without a robots.txt has
+    no rules, which is not the same as being unreachable.
+    """
+    opener = urllib.request.build_opener(_CheckedRedirects)
     for scheme in ("https", "http"):
         request = urllib.request.Request(  # noqa: S310 - scheme pinned above
             f"{scheme}://{netloc}/robots.txt", headers={"User-Agent": USER_AGENT}
         )
         try:
-            with urllib.request.urlopen(request, timeout=5) as resp:  # noqa: S310
+            with opener.open(request, timeout=5) as resp:
                 return resp.read(256 * 1024).decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code in (404, 410):
+                return _NO_RULES
         except Exception:  # noqa: BLE001 - unreachable robots must degrade, not raise
             continue
     return None
@@ -346,7 +374,7 @@ class PoliteFetcher:
                     current = urljoin(current, location)
                     continue
                 if status >= 400:  # noqa: PLR2004 - HTTP error class
-                    raise PageSkipped(f"HTTP {status}")
+                    raise PageSkipped(f"HTTP {status}", status=status)
                 ctype = resp.header("content-type").strip().lower()
                 if not ctype.startswith(_HTML_TYPES):
                     raise PageSkipped(f"content-type {ctype or 'unknown'!r} is not HTML")
@@ -406,11 +434,9 @@ class PoliteFetcher:
     def _request(self, url: str, *, respect_robots: bool = True) -> _Response:
         """One gated GET, body unread. Waits out a short ``Retry-After`` once."""
         host, ips = self.policy.validate(url)  # UrlBlocked propagates
-        if respect_robots and not self._robots.allows(url):
-            raise PageSkipped("robots.txt disallows this path")
         netloc = urlsplit(url).netloc.lower()
         for attempt in range(2):
-            self._wait_turn(netloc, respect_robots=respect_robots)
+            self.admit(url, respect_robots=respect_robots)
             response = _Response(self._get(url))
             try:
                 if not uses_proxy(url):  # through a proxy the peer is the proxy
@@ -440,6 +466,15 @@ class PoliteFetcher:
         return client.get(url, headers=headers)
 
     # ---------------------------------------------------------------- gates
+    def admit(self, url: str, *, respect_robots: bool = True) -> None:
+        """Ask robots.txt, then wait for this host's next slot.
+
+        Public so a browser, which does its own dialing, keeps the same manners.
+        """
+        if respect_robots and not self._robots.allows(url):
+            raise PageSkipped("robots.txt disallows this path")
+        self._wait_turn(urlsplit(url).netloc.lower(), respect_robots=respect_robots)
+
     def _wait_turn(self, netloc: str, *, respect_robots: bool) -> None:
         """Take this host's next slot: max(min_interval, crawl-delay capped) apart.
 
