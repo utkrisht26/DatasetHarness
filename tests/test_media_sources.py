@@ -1,0 +1,275 @@
+"""The keyless image sources and the shared handling of rate limits.
+
+Response shapes were taken from the live services; no test here touches the network.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from adh.channels.media import CompositeMediaProvider, InMemoryMediaProvider, MediaHit
+from adh.channels.media import _http
+from adh.channels.media._http import SourceExhaustedError, get_json
+from adh.channels.media.commons import CommonsImageProvider
+from adh.channels.media.openimages import OpenImagesProvider
+
+
+class _Response:
+    def __init__(self, payload=None, *, status=200, headers=None, text=""):
+        self.payload, self.status_code = payload, status
+        self.headers = headers or {}
+        self.text = text
+
+    def json(self):
+        return self.payload
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+    def iter_lines(self):
+        yield from self.text.splitlines()
+
+    def iter_bytes(self, chunk_size=None):
+        yield b"bytes"
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class _Client:
+    """Serves queued JSON replies to ``get`` and files by name to ``stream``."""
+
+    def __init__(self, *replies, files=None):
+        self.replies, self.files = list(replies), files or {}
+        self.gets: list[dict] = []
+        self.streamed: list[str] = []
+
+    def get(self, url, params=None, headers=None):
+        self.gets.append(params or {})
+        return self.replies.pop(0)
+
+    def stream(self, method, url):
+        self.streamed.append(url)
+        return _Response(text=self.files.get(url.rsplit("/", 1)[-1], ""))
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr(_http, "_sleep", slept.append)
+    return slept
+
+
+# ------------------------------------------------------------------ rate limits
+def test_a_short_rate_limit_is_waited_out(waits):
+    client = _Client(_Response(status=429, headers={"retry-after": "7"}), _Response({"ok": 1}))
+
+    assert get_json(client, "https://x.example") == {"ok": 1}
+    assert waits == [7.0]
+
+
+def test_a_long_rate_limit_ends_the_source_instead_of_sleeping(waits):
+    client = _Client(_Response(status=429, headers={"retry-after": "46000"}))
+
+    with pytest.raises(SourceExhaustedError, match="46000"):
+        get_json(client, "https://x.example")
+    assert waits == []
+
+
+def test_an_exhausted_source_is_not_asked_again(caplog):
+    class Spent:
+        supported_media_types = frozenset({"image"})
+        calls = 0
+
+        def search(self, query, *, limit, media_types=None):
+            self.calls += 1
+            raise SourceExhaustedError("daily quota used")
+
+    spent = Spent()
+    backup = InMemoryMediaProvider(
+        hits=[MediaHit("a", "p", "d", title="lake", media_type="image", content=b"x")],
+        supported_media_types=frozenset({"image"}),
+    )
+    composite = CompositeMediaProvider([spent, backup])
+
+    for _ in range(3):
+        assert [h.media_id for h in composite.search("lake", limit=5, media_types=("image",))]
+    assert spent.calls == 1
+    assert caplog.text.count("daily quota used") == 1
+
+
+# ------------------------------------------------------------------ Open Images
+_FILES = {
+    "oidv7-class-descriptions.csv": (
+        "LabelName,DisplayName\n"
+        "/m/rp,Red panda\n/m/p,Panda\n/m/t,Tree\n/m/tw,Tower\n/m/unused,Unicorn\n"
+    ),
+    "validation-images-with-rotation.csv": (
+        "ImageID,Subset,OriginalURL,OriginalLandingURL,License,AuthorProfileURL,Author,Title\n"
+        "i1,validation,o,https://f.example/1,https://creativecommons.org/licenses/by/2.0/,"
+        "https://f.example/u,Ann,Napping\n"
+        "i2,validation,o,https://f.example/2,https://creativecommons.org/licenses/by/2.0/,,Bo,\n"
+        "i3,validation,o,https://f.example/3,https://creativecommons.org/licenses/by/2.0/,,Cy,T\n"
+    ),
+    "oidv7-val-annotations-human-imagelabels.csv": (
+        "ImageID,Source,LabelName,Confidence\n"
+        "i1,verification,/m/rp,1\ni1,verification,/m/t,1\n"
+        "i2,verification,/m/rp,1\ni2,verification,/m/t,0\n"
+        "i3,verification,/m/p,1\ni3,verification,/m/tw,1\n"
+        "gone,verification,/m/rp,1\n"
+    ),
+}
+
+
+def _open_images(tmp_path, **over):
+    client = _Client(files=_FILES)
+    return OpenImagesProvider(cache_dir=tmp_path, client=client, **over), client
+
+
+def test_open_images_finds_photos_by_confirmed_label(tmp_path):
+    provider, _ = _open_images(tmp_path)
+
+    hits = provider.search("Red pandas", limit=10)
+
+    # i3 shows a (giant) panda, which is another animal; "gone" has no licence row
+    assert [h.media_id for h in hits] == ["openimages:i1", "openimages:i2"]
+    assert hits[0].license == "CC-BY-2.0"
+    assert "Ann" in hits[0].attribution
+    assert hits[0].tags == ("Red panda", "Tree")
+    assert hits[0].download_url.endswith("/validation/i1.jpg")
+
+
+def test_open_images_wants_every_thing_in_the_query(tmp_path):
+    provider, _ = _open_images(tmp_path)
+
+    # i2 was checked and has no tree
+    assert [h.media_id for h in provider.search("red panda in a tree", limit=5)] == [
+        "openimages:i1"
+    ]
+    assert provider.search("Eiffel tower", limit=5) == []
+
+
+def test_loose_matching_puts_the_best_match_first(tmp_path):
+    provider, _ = _open_images(tmp_path, loose=True)
+
+    assert [h.media_id for h in provider.search("red panda in a tree", limit=5)] == [
+        "openimages:i1",
+        "openimages:i2",
+    ]
+    assert [h.media_id for h in provider.search("Eiffel tower", limit=5)] == ["openimages:i3"]
+
+
+def test_the_index_is_downloaded_once(tmp_path):
+    first, client = _open_images(tmp_path)
+    first.search("tree", limit=1)
+    assert len(client.streamed) == 3
+
+    second, client = _open_images(tmp_path)
+    assert second.search("tree", limit=1)
+    assert client.streamed == []
+
+
+def test_a_broken_index_download_leaves_nothing_behind(tmp_path):
+    client = _Client(files={"validation-images-with-rotation.csv": "ImageID\nx\n"})
+
+    with pytest.raises(KeyError):
+        OpenImagesProvider(cache_dir=tmp_path, client=client).search("tree", limit=1)
+    assert list(tmp_path.iterdir()) == []
+
+
+# ------------------------------------------------------------- Wikimedia Commons
+def _page(index, title, license_, *, mime="image/jpeg", **info):
+    return {
+        "pageid": 100 + index,
+        "ns": 6,
+        "title": title,
+        "index": index,
+        "imageinfo": [
+            {
+                "width": 4000,
+                "height": 3000,
+                "thumburl": f"https://upload.example/1280px-{index}.jpg",
+                "thumbwidth": 1280,
+                "thumbheight": 960,
+                "url": f"https://upload.example/{index}.jpg",
+                "descriptionurl": f"https://commons.example/wiki/{index}",
+                "mime": mime,
+                "extmetadata": {
+                    "LicenseShortName": {"value": license_},
+                    "Artist": {"value": '<a href="//x.example">A.&nbsp;Person</a>'},
+                },
+                **info,
+            }
+        ],
+    }
+
+
+def test_commons_hits_carry_licence_credit_and_a_modest_size():
+    reply = {
+        "query": {
+            "pages": [
+                _page(2, "File:Second.jpg", "CC0"),
+                _page(1, "File:Eiffel Tower.JPG", "CC BY-SA 3.0"),
+                _page(3, "File:Scan.tif", "CC BY 4.0", mime="image/tiff"),
+                _page(4, "File:Logo.png", "Fair use", mime="image/png"),
+            ]
+        }
+    }
+    provider = CommonsImageProvider(client=_Client(_Response(reply)))
+
+    hits = provider.search("Eiffel tower", limit=10)
+
+    assert [(h.title, h.license) for h in hits] == [
+        ("Eiffel Tower", "CC-BY-SA-3.0"),
+        ("Second", "CC0-1.0"),
+        ("Logo", "unknown"),  # what the licence is not known to allow, it does not allow
+    ]
+    assert hits[0].attribution == (
+        '"Eiffel Tower" by A. Person, CC BY-SA 3.0, via Wikimedia Commons'
+    )
+    assert hits[0].download_url == "https://upload.example/1280px-1.jpg"
+    assert (hits[0].width, hits[0].height) == (1280, 960)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("CC BY 4.0", "CC-BY-4.0"),
+        ("CC BY-SA 2.0 de", "CC-BY-SA-2.0"),
+        ("CC BY-NC-SA 4.0", "CC-BY-NC-SA-4.0"),
+        ("Public domain", "public-domain"),
+        ("GFDL", "unknown"),
+        ("", "unknown"),
+    ],
+)
+def test_commons_licence_names(name, expected):
+    reply = {"query": {"pages": [_page(1, "File:A.jpg", name)]}}
+
+    [hit] = CommonsImageProvider(client=_Client(_Response(reply))).search("a", limit=1)
+
+    assert hit.license == expected
+
+
+def test_commons_busy_reply_is_retried_not_read_as_no_results(waits):
+    busy = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is too busy."}}
+    found = {"query": {"pages": [_page(1, "File:A.jpg", "CC0")]}}
+    provider = CommonsImageProvider(client=_Client(_Response(busy), _Response(found)))
+
+    assert len(provider.search("a", limit=1)) == 1
+    assert len(waits) == 1
+
+
+def test_commons_error_reply_raises():
+    refused = {"error": {"code": "badvalue", "info": "Unrecognized value."}}
+    provider = CommonsImageProvider(client=_Client(_Response(refused)))
+
+    with pytest.raises(RuntimeError, match="Unrecognized value"):
+        provider.search("a", limit=1)
+
+
+def test_commons_without_matches_is_empty():
+    assert CommonsImageProvider(client=_Client(_Response({}))).search("zzz", limit=3) == []

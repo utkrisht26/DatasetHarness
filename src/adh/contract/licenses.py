@@ -12,13 +12,18 @@ It encodes the conservative SPDX relationships needed by Phase 1:
     can be redistributed under any permissive or copyleft output license.
   * CC-BY-* requires attribution downstream; compatible with CC-BY-* and
     more-restrictive CC licenses, not with CC0 (which drops the attribution term).
+    Every version qualifies: Flickr, and so most open image collections, still licenses
+    under CC BY 2.0. The record keeps the exact version it came with.
   * Stock-media licenses with no downstream obligations (Pexels) are permissive.
-  * CC-BY-SA flows only into CC-BY-SA output (ShareAlike); NC/ND variants fall
-    through the same-license-only tail — adding aliases never widens this table.
+  * CC-BY-SA flows only into CC-BY-SA output (ShareAlike), of the same or, from 2.0 on,
+    a later version (those licences say so); NC/ND variants fall through the
+    same-license-only tail — adding aliases never widens this table.
   * ``unknown`` is compatible with nothing — it must be quarantined.
 """
 
 from __future__ import annotations
+
+import re
 
 # Canonical aliases -> SPDX-ish key used internally.
 _ALIASES: dict[str, str] = {
@@ -63,6 +68,9 @@ _ALIASES: dict[str, str] = {
 _PERMISSIVE = {"CC0-1.0", "public-domain", "MIT", "Apache-2.0", "BSD-3-Clause", "Pexels-License"}
 
 
+_CC_VERSIONED_RE = re.compile(r"cc-(by(?:-(?:sa|nc|nd|nc-sa|nc-nd))?)-(\d\.\d)")
+
+
 def normalize_license(value: str) -> str:
     """Normalize a license string to a canonical internal key.
 
@@ -70,7 +78,17 @@ def normalize_license(value: str) -> str:
     licenses conservatively rather than guessing).
     """
     key = (value or "").strip().lower()
-    return _ALIASES.get(key, value.strip() if value else "unknown")
+    if key in _ALIASES:
+        return _ALIASES[key]
+    if _CC_VERSIONED_RE.fullmatch(key):
+        return key.upper()
+    return value.strip() if value else "unknown"
+
+
+def _cc_terms(license_: str) -> tuple[str, float] | None:
+    """``("BY-SA", 2.0)`` for a versioned Creative Commons id, else ``None``."""
+    match = _CC_VERSIONED_RE.fullmatch(license_.lower())
+    return (match.group(1).upper(), float(match.group(2))) if match else None
 
 
 def is_compatible(source_license: str, output_license: str) -> bool:
@@ -88,14 +106,15 @@ def is_compatible(source_license: str, output_license: str) -> bool:
     # Permissive sources flow into anything.
     if src in _PERMISSIVE:
         return True
-    # CC-BY-4.0 source: needs attribution preserved downstream. Allowed into
-    # CC-BY-* / share-alike / non-commercial CC, not into CC0 (drops attribution).
-    if src == "CC-BY-4.0":
-        return out.startswith("CC-BY")
-    if src == "CC-BY-SA-4.0":
-        return out == "CC-BY-SA-4.0"
-    if src == "CC-BY-NC-4.0":
-        return out in {"CC-BY-NC-4.0"}
+    source, output = _cc_terms(src), _cc_terms(out)
+    if source and output:
+        (terms, version), (out_terms, out_version) = source, output
+        # Attribution-only source: allowed into any CC licence that keeps attribution
+        # (all but CC0, which has no version terms and never reaches here).
+        if terms == "BY":
+            return True
+        if terms == out_terms == "BY-SA":
+            return 2.0 <= version <= out_version
     # Anything else: only same-license redistribution is provably safe.
     return False
 

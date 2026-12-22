@@ -14,6 +14,7 @@ import logging
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable
 
 from .limits import RunMetrics
 
@@ -41,6 +42,9 @@ class JobState:
 
     def mark_done(self, source_id: str) -> None:
         self.completed_source_ids.add(source_id)
+
+    def reopen(self, source_ids: Iterable[str]) -> None:
+        self.completed_source_ids.difference_update(source_ids)
 
     def is_done(self, source_id: str) -> bool:
         return source_id in self.completed_source_ids

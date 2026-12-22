@@ -64,7 +64,7 @@ from .run_store import (
     save_spec,
 )
 from .saturation import SaturationTracker
-from .state import JobState, load_state, save_state
+from .state import JobState, atomic_write_text, load_state, save_state
 
 # Frontier channels the saturation governor may cut short (1.4): web crawls and
 # media downloads both stream open-ended content for an aspect.
@@ -209,6 +209,7 @@ def resume_run(
     store: CorpusStore | None = None,
     resume: bool = True,
     max_items_per_source: int = 50,
+    media_extra: int | None = None,
     should_cancel: Callable[[], bool] | None = None,
     clock_seconds: Callable[[], float] = time.monotonic,
     wallclock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
@@ -222,6 +223,9 @@ def resume_run(
     ``should_cancel`` is polled between sources; when it fires the loop stops with
     exit reason ``cancelled`` and the record lands at CANCELLED — an operator's
     cancel also wins over a racing terminal write.
+
+    ``media_extra`` asks the plan's media queries again for that many further assets, for
+    a dataset that came out short.
     """
     work = Path(work_dir)
     spec = load_spec(work)
@@ -254,6 +258,7 @@ def resume_run(
                     store=store or LocalCorpusStore(work / "corpus"),
                     resume=resume,
                     max_items_per_source=max_items_per_source,
+                    media_extra=media_extra,
                     should_cancel=should_cancel,
                     clock_seconds=clock_seconds,
                     wallclock=wallclock,
@@ -338,6 +343,7 @@ def _acquire(
     store: CorpusStore,
     resume: bool,
     max_items_per_source: int,
+    media_extra: int | None = None,
     should_cancel: Callable[[], bool] | None = None,
     clock_seconds: Callable[[], float],
     wallclock: Callable[[], datetime],
@@ -385,7 +391,10 @@ def _acquire(
         aspect_terms={a.aspect_id: (a.topic, *a.keywords) for a in approved.aspects},
     )
 
+    if media_extra is not None:  # a short dataset: ask the same media queries for more
+        state.reopen(s.source_id for s in approved.sources if s.channel is SourceChannel.MEDIA)
     pending_ids = [s.source_id for s in approved.sources if not state.is_done(s.source_id)]
+    media = _MediaQuota.for_run(spec, approved, pending_ids, extra=media_extra, have=chunks)
     for source in approved.sources:
         sid = source.source_id
         if state.is_done(sid):
@@ -423,11 +432,23 @@ def _acquire(
         per_source = _fair_share(
             spec.limits.max_pages_scraped - metrics.pages_scraped,
             remaining_sources,
-            ceiling=max_items_per_source,
+            ceiling=media.next_share(chunks)
+            if source.channel is SourceChannel.MEDIA
+            else max_items_per_source,
         )
-        fetched = channel.fetch(source, replace(fetch_ctx, max_items_per_source=per_source))
+        fetched = channel.fetch(
+            source,
+            replace(
+                fetch_ctx,
+                max_items_per_source=per_source,
+                acquired=frozenset(c.source_sha256 for c in chunks if c.source_sha256),
+            ),
+        )
         chunks.extend(fetched)
         metrics = metrics.add_pages(len(fetched))
+        # Before marking the source done: a kill between the two repeats a source, the other
+        # way round it would lose everything the source gave.
+        _write_manifest(manifest_path, chunks, [])
         state.mark_done(sid)
 
         # note the first time an aspect crosses the saturation line
@@ -517,6 +538,63 @@ def _fair_share(remaining_pages: int, remaining_sources: int, *, ceiling: int) -
     return max(1, min(ceiling, share, remaining_pages))
 
 
+# Assets fetched per record wanted. Captioning turns some away (off topic, blurred, a
+# caption the judges reject); a build that still falls short asks for more.
+MEDIA_OVERSAMPLE = 3
+_MEDIA_PER_SOURCE = 50
+
+
+@dataclass
+class _MediaQuota:
+    """How many assets to take from each media source, sized by the dataset asked for.
+
+    Without this a six-record job would download the same 50 assets per query as a
+    six-thousand-record one. A source that comes up short leaves its share to the ones
+    after it.
+    """
+
+    goal: int  # assets the run should hold afterwards
+    share: int  # an even split over the plan's media sources
+    pending: int  # media sources not fetched yet
+
+    @classmethod
+    def for_run(
+        cls,
+        spec: JobSpec,
+        plan: FetchPlan,
+        pending_ids: list[str],
+        *,
+        extra: int | None,
+        have: list[CorpusChunk],
+    ) -> "_MediaQuota":
+        media = [s.source_id for s in plan.sources if s.channel is SourceChannel.MEDIA]
+        records = spec.target_size.records
+        if extra is not None:
+            wanted = extra
+        elif records is not None:
+            wanted = records * MEDIA_OVERSAMPLE
+        else:  # a token budget says nothing about how many assets it takes
+            wanted = len(media) * _MEDIA_PER_SOURCE
+        return cls(
+            goal=wanted + (_n_media(have) if extra is not None else 0),
+            share=_ceil_div(wanted, len(media)),
+            pending=sum(1 for sid in pending_ids if sid in set(media)),
+        )
+
+    def next_share(self, have: list[CorpusChunk]) -> int:
+        share = max(self.share, _ceil_div(self.goal - _n_media(have), self.pending))
+        self.pending -= 1
+        return share
+
+
+def _n_media(chunks: list[CorpusChunk]) -> int:
+    return sum(1 for c in chunks if c.source_channel is SourceChannel.MEDIA)
+
+
+def _ceil_div(amount: int, parts: int) -> int:
+    return -(-amount // max(parts, 1))
+
+
 def _storage_mb(store: CorpusStore, job_id: str) -> float:
     size = getattr(store, "size_mb", None)
     return size(job_id) if callable(size) else 0.0
@@ -537,7 +615,8 @@ def _load_prior_chunks(manifest_path: Path, store: CorpusStore) -> list[CorpusCh
             continue
         preview = ""
         uri = row.get("content_uri", "")
-        if uri and store.exists(uri):
+        is_media = row.get("source_channel") == SourceChannel.MEDIA.value
+        if uri and not is_media and store.exists(uri):  # an image has no text to preview
             preview = store.get(uri).strip()[:280]
         out.append(CorpusChunk.from_manifest_row(row, text_preview=preview))
     return out
@@ -548,9 +627,7 @@ def _write_manifest(
 ) -> None:
     rows = [c.to_manifest_row() for c in chunks]
     rows += [{**h.to_manifest_row(), "kind": "handoff"} for h in handoffs]
-    with path.open("w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row) + "\n")
+    atomic_write_text(path, "".join(json.dumps(row) + "\n" for row in rows))
 
 
 def _write_summary(

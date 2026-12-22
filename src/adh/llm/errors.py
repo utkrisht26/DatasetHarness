@@ -65,13 +65,13 @@ def classify_outage(exc: BaseException) -> Outage | None:
 def _classify_one(exc: BaseException) -> Outage | None:
     if isinstance(exc, ModelUnavailableError):
         return exc.kind
-    status = getattr(exc, "status_code", None)
-    if not isinstance(status, int):
-        status = getattr(getattr(exc, "response", None), "status_code", None)
-    if isinstance(status, int):
+    status = _status(exc)
+    if status is not None:
         if status in _PERMANENT_STATUS or getattr(exc, "code", None) == "insufficient_quota":
             return Outage.PERMANENT
-        if status in _TRANSIENT_STATUS or status >= 500:
+        # Below zero: Ollama's code for a model process that died in the middle of a reply,
+        # typically for lack of memory. It starts a new one for the next request.
+        if status in _TRANSIENT_STATUS or status >= 500 or status < 0:
             return Outage.TRANSIENT
         if status >= 400:
             return None
@@ -80,6 +80,19 @@ def _classify_one(exc: BaseException) -> Outage | None:
     if any(cls.__name__ in _CONNECTION_NAMES for cls in type(exc).__mro__):
         return Outage.TRANSIENT
     return None
+
+
+def is_refused_request(exc: BaseException) -> bool:
+    """Whether the provider works but turned down this particular request (a 4xx)."""
+    status = _status(exc)
+    return status is not None and 400 <= status < 500 and classify_outage(exc) is None
+
+
+def _status(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if not isinstance(status, int):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
 
 
 def as_unavailable(exc: BaseException, model_id: str) -> ModelUnavailableError | None:

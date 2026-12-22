@@ -33,7 +33,13 @@ from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from adh.contract import is_media_modality
-from adh.llm import ModelUnavailableError, Outage, UsageTracker, as_unavailable
+from adh.llm import (
+    ModelUnavailableError,
+    Outage,
+    UsageTracker,
+    as_unavailable,
+    is_refused_request,
+)
 from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
     render_caption_check,
@@ -173,18 +179,18 @@ class LlmJuryPanel:
         per_dim: dict[str, list[float]] = {d: [] for d in dimensions}
         used: list[str] = []
         objections: list[str] = []
-        outage: ModelUnavailableError | None = None
+        failure: Exception | None = None
         for model_id, model in self._judges.items():
             try:
                 response = self._call(model_id, model, messages, note_key, dimensions)
-            except ModelUnavailableError as exc:
-                if exc.kind is Outage.PERMANENT:
-                    raise  # the panel would silently lose a family for the rest of the run
-                logger.warning("judge %s dropped out of the panel: %s", model_id, exc)
-                outage = exc
-                continue
+            except ModelUnavailableError:
+                # A record is not decided by whoever happened to be up: the panel exists
+                # because one model family alone is not trusted. It is judged later.
+                raise
             except Exception as exc:  # noqa: BLE001 - a flaky judge drops out of the panel
                 logger.warning("judge %s dropped out of the panel: call failed: %s", model_id, exc)
+                if not is_refused_request(exc):
+                    failure = exc
                 continue
             if self.usage is not None:
                 self.usage.add_message(response)
@@ -211,8 +217,8 @@ class LlmJuryPanel:
                     f"{str(payload.get('errors', '')).strip()[:200] or 'no reason given'}"
                 )
         if not used:
-            if outage is not None:
-                raise outage
+            if failure is not None:  # nothing was judged, so nothing is rejected
+                raise ModelUnavailableError(f"no judge could be asked: {failure}") from failure
             # whole panel answered unusably -> abstain low so the record is dropped
             return PanelResult(scores={d: 0.0 for d in dimensions}, models=())
         mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}

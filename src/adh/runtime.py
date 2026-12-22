@@ -63,12 +63,32 @@ def _find_module(name: str) -> bool:
 def _live_media_providers() -> tuple[list, list[str]]:
     """Every media backend this host can serve, in composite priority order.
 
-    Openverse (keyless) → Pexels (``PEXELS_API_KEY``) → direct-web harvest over
-    the live search port → yt-dlp (``webvideo`` extra). Each absence becomes a
-    loud gap entry, never an exception: a partial stack beats none.
+    Open Images (keyless, no quota, labels checked by people) → Wikimedia Commons
+    (keyless) → Openverse (keyless, tiny quota) → Pexels (``PEXELS_API_KEY``) →
+    direct-web harvest over the live search port → yt-dlp (``webvideo`` extra) → Open
+    Images again, now accepting partial matches. Each absence becomes a loud gap entry,
+    never an exception: a partial stack beats none.
     """
     providers: list = []
     gaps: list[str] = []
+    last_resort: list = []
+    try:
+        from adh.channels.media.openimages import OpenImagesProvider
+
+        if not _find_module("httpx"):
+            raise ImportError("install the media extra (`uv sync --extra media`)")
+        providers.append(OpenImagesProvider())
+        last_resort.append(OpenImagesProvider(loose=True))
+    except Exception as exc:
+        gaps.append(f"media/open-images unavailable: {exc}")
+    try:
+        from adh.channels.media.commons import CommonsImageProvider
+
+        if not _find_module("httpx"):
+            raise ImportError("install the media extra (`uv sync --extra media`)")
+        providers.append(CommonsImageProvider())
+    except Exception as exc:
+        gaps.append(f"media/commons unavailable: {exc}")
     try:
         from adh.channels.media.openverse import OpenverseImageProvider
 
@@ -97,7 +117,15 @@ def _live_media_providers() -> tuple[list, list[str]]:
         providers.append(YtDlpMediaProvider())
     except Exception as exc:
         gaps.append(f"media/yt-dlp unavailable: {exc}")
-    return providers, gaps
+    return [*providers, *last_resort], gaps
+
+
+def live_media_provider():
+    """All media backends as one provider, or ``None`` when there is none."""
+    from adh.channels.media import CompositeMediaProvider
+
+    providers, _gaps = _live_media_providers()
+    return CompositeMediaProvider(providers) if providers else None
 
 
 # Followed-page gates for live crawls, calibrated on live run rust-async-50 (pages
@@ -191,11 +219,14 @@ def live_agent_factory(discovery_model: str | None) -> Callable:
 
     def factory(usage):
         if discovery_model is None:
-            return SourceDiscoveryAgent(search=search, registry=registry)
+            return SourceDiscoveryAgent(
+                search=search, registry=registry, media_provider=live_media_provider()
+            )
         planned = SourceDiscoveryAgent(
             llm=ModelPlanner(discovery_model, usage=usage),
             search=search,
             registry=registry,
+            media_provider=live_media_provider(),
             config=DiscoveryConfig(records_per_aspect=RECORDS_PER_PLANNED_ASPECT),
         )
         if get_settings().discovery_agent != "deep":
