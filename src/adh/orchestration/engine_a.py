@@ -25,6 +25,7 @@ Engine B.
 from __future__ import annotations
 
 import json
+import shutil
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
@@ -44,6 +45,7 @@ from adh.discovery import (
     SourceDiscoveryAgent,
     apply_decision,
 )
+from adh.discovery.agent import RESEARCH_CACHE
 from adh.llm import UsageTracker
 from adh.provenance import build_lineage, write_lineage
 from adh.telemetry import TelemetryRecorder, bind_telemetry, current_telemetry
@@ -141,6 +143,8 @@ def plan_run(
     record = save_record(work, record)
 
     state = load_state(work, job_id) if resume else JobState(job_id=job_id)
+    if not resume:  # a fresh start asks the web and the model again
+        shutil.rmtree(work / RESEARCH_CACHE, ignore_errors=True)
 
     # ---- 1.0 discovery (LLM-backed when the agent's provider is; metered) ----
     telemetry = current_telemetry() or TelemetryRecorder(work, record.run_id, job_id=job_id)

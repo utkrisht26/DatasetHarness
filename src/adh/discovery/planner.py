@@ -45,6 +45,7 @@ from adh.llm.prompts import (
     render_more_queries_prompt,
     render_plan_prompt,
 )
+from adh.search import JsonCache
 from adh.settings import DISCOVERY_MODEL_ENV
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,7 @@ class ModelPlanner:
     model_id: str
     usage: UsageTracker | None = None
     model: Any = None  # built from ``model_id`` on first use unless injected
+    cache: JsonCache | None = None  # replies kept on disk, so a restarted run pays once
     _lexical: HeuristicLLMProvider = field(default_factory=HeuristicLLMProvider, repr=False)
 
     # ------------------------------------------------------------------ planning
@@ -143,6 +145,7 @@ class ModelPlanner:
                     rationale=f"planned by {self.model_id}",
                     keywords=topic_keywords(" ".join((topic, aspect.keyword or "", queries[0]))),
                     queries=queries,
+                    name=_tidy(aspect.keyword or ""),
                 ),
             )
         if not drafts:
@@ -242,8 +245,12 @@ class ModelPlanner:
         return self.model
 
     def _ask(self, prompt: str, reply_type: type[T], *, max_tokens: int) -> T:
+        """One structured call, answered from ``cache`` when it was asked before."""
         from langchain_core.messages import HumanMessage
 
+        question = (self.model_id, reply_type.model_json_schema(), prompt)
+        if self.cache and (known := self.cache.get(*question)) is not None:
+            return reply_type.model_validate(known)
         try:
             reply, spent = ask_structured(
                 self._chat_model(),
@@ -260,6 +267,8 @@ class ModelPlanner:
                 raise
             raise outage from exc
         logger.info("%s: %s token(s)", reply_type.__name__.strip("_"), spent.total_tokens)
+        if self.cache:
+            self.cache.put(reply.model_dump(), *question)
         return reply
 
 

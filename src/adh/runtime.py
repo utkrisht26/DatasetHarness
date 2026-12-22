@@ -48,14 +48,24 @@ def live_ports() -> tuple:
         engines.append(SearxngSearch(settings.searxng_url))
     engines = engines or [WikipediaSearch(), HackerNewsSearch()]
     search = engines[0] if len(engines) == 1 else WebSearch(engines)
-    try:
-        from adh.search.hf_registry import HfDatasetRegistry
+    return search, _live_registry() or InMemoryDatasetRegistry()
 
-        registry = HfDatasetRegistry()
-    except Exception as exc:  # pragma: no cover - needs the datasets extra
-        logger.warning("HF dataset registry unavailable (%s); using in-memory stub", exc)
-        registry = InMemoryDatasetRegistry()
-    return search, registry
+
+def _live_registry():
+    """The Hugging Face Hub, or ``None`` when a dataset found there could not be loaded.
+
+    Loading takes the ``datasets`` library. Finding datasets without it is worse than not
+    looking: the plan would count a topic as covered and acquisition would fail on it.
+    """
+    missing = [name for name in ("huggingface_hub", "datasets") if not _find_module(name)]
+    if missing:
+        logger.warning(
+            "existing datasets are not searched: %s not installed", " and ".join(missing)
+        )
+        return None
+    from adh.search.hf_registry import HfDatasetRegistry
+
+    return HfDatasetRegistry()
 
 
 def _find_module(name: str) -> bool:
@@ -203,8 +213,14 @@ def live_channels() -> dict:
     return channels
 
 
-# Topics a planner researches: one per this many target records, from two to six.
-RECORDS_PER_PLANNED_ASPECT = 5
+# How a planner's judgement is used. A topic per five target records, from two to six; stop
+# searching a topic at four pages the model calls good; and reuse a dataset only on a "good",
+# because a "maybe" would stop the search for pages on that topic.
+PLANNED_DISCOVERY = {
+    "records_per_aspect": 5,
+    "enough_sources": 4,
+    "dataset_shape_threshold": 0.6,
+}
 
 
 def live_agent_factory(discovery_model: str | None) -> Callable:
@@ -238,7 +254,7 @@ def live_agent_factory(discovery_model: str | None) -> Callable:
             search=search,
             registry=registry,
             media_provider=live_media_provider(),
-            config=DiscoveryConfig(records_per_aspect=RECORDS_PER_PLANNED_ASPECT),
+            config=DiscoveryConfig(**PLANNED_DISCOVERY),
         )
         if get_settings().discovery_agent != "deep":
             return planned

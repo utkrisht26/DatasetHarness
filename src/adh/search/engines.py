@@ -102,7 +102,9 @@ class WebSearch:
     def _ask(self, engine: SearchProvider, query: str, limit: int) -> list[SearchHit]:
         name = getattr(engine, "name", type(engine).__name__)
         question = (name, getattr(engine, "language", None), query, limit)
-        known = self.cache.get(*question) if self.cache else None
+        # Only engines on the network have a name; an in-memory one costs nothing to ask.
+        cache = self.cache if hasattr(engine, "name") else None
+        known = cache.get(*question) if cache else None
         if known is not None:
             return [SearchHit(**hit) for hit in known]
         try:
@@ -111,8 +113,8 @@ class WebSearch:
             logger.warning("%s search failed for %r: %s", name, query, exc)
             self.problems[name] = str(exc) or type(exc).__name__
             return []
-        if hits and self.cache:  # an empty answer may be a hiccup; asking again is cheap
-            self.cache.put([asdict(hit) for hit in hits], *question)
+        if hits and cache:  # an empty answer may be a hiccup; asking again is cheap
+            cache.put([asdict(hit) for hit in hits], *question)
         return hits
 
 
