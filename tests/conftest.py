@@ -46,7 +46,12 @@ def _no_developer_configuration(monkeypatch, _isolate_process_environ):
 
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
     for name in list(os.environ):
-        if name.startswith(_DEVELOPER_ENV_PREFIXES) or name in _DEVELOPER_ENV_NAMES:
+        if (
+            name.startswith(_DEVELOPER_ENV_PREFIXES)
+            or name in _DEVELOPER_ENV_NAMES
+            # An outbound proxy changes who resolves names and which peer we connect to.
+            or name.lower().endswith("_proxy")
+        ):
             monkeypatch.delenv(name)
     # The live registry queries the HF Hub even without a key; discovery under test
     # runs on the deterministic in-memory ports instead.
