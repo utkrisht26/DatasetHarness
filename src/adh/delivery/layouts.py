@@ -107,7 +107,13 @@ def _atomic_copy(src: Path, dst: Path) -> None:
 
 
 def hf_layout(records: Sequence[Record], out_dir: Path, staged_root: Path) -> LayoutOutput:
-    """Default layout: ``media/<sha256>.<ext>`` — exactly each ``MediaRef.path``."""
+    """Default layout: ``media/<sha256>.<ext>`` — exactly each ``MediaRef.path``.
+
+    ``media/metadata.jsonl`` pairs every file with its caption, the form that Hugging Face's
+    ``imagefolder``/``videofolder`` loaders and most fine-tuning scripts read. It has to sit
+    in ``media/``: next to ``train.parquet`` the loader takes that name for a split and
+    finds no pictures.
+    """
     staged = _locate_staged(records, staged_root)
     out_dir = Path(out_dir)
     written: list[Path] = []
@@ -121,6 +127,27 @@ def hf_layout(records: Sequence[Record], out_dir: Path, staged_root: Path) -> La
         _atomic_copy(src, dst)
         written.append(dst)
         by_sha[media.sha256] = dst.relative_to(out_dir).as_posix()
+    if written:
+        captions = out_dir / "media" / "metadata.jsonl"
+        captions.write_text(
+            "".join(
+                json.dumps(
+                    {
+                        "file_name": Path(by_sha[r.media.sha256]).name,
+                        "text": r.output,
+                        "split": r.split,
+                        "license": r.source_license or "unknown",
+                        "attribution": r.media.attribution or r.source_url or "",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+                for r in records
+                if r.media is not None
+            ),
+            encoding="utf-8",
+        )
+        written.append(captions)
     return LayoutOutput(files=tuple(written), paths_by_sha=by_sha)
 
 

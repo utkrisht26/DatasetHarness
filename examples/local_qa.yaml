@@ -1,0 +1,49 @@
+# Question/answer pairs with no API key: every model runs on this machine.
+#
+#   ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
+#   uv sync --extra agents --extra deliver
+#   uv run adh make examples/local_qa.yaml
+#
+# The records are written from what the model knows ("synthesis"), which suits stable,
+# widely documented subjects. To ground them in web pages instead, add "web" to
+# discovery.channels and install the extra with `uv sync --extra web`.
+
+name:              "local-qa"
+description:       "Questions and answers about how everyday Python data structures work: lists, dicts, sets and tuples."
+motivation:        "A small, checkable set to try the whole pipeline without any key."
+intended_uses:     ["supervised-fine-tuning"]
+out_of_scope_uses: ["safety evaluation", "factual benchmark"]
+
+verifiability_tier: 2
+task_categories:   ["question-answering"]
+languages:         ["en"]
+modality:          "text"
+target_size:       { records: 6 }        # start small; raise it and run again to continue
+record_schema_ref: "./schemas/qa_record.schema.json"
+
+discovery:
+  mode:           "auto"
+  approval_gate:  false
+  channels:       ["synthesis"]
+
+allowed_licenses:  ["CC-BY-4.0", "CC0-1.0"]
+output_license:    "CC-BY-4.0"
+
+generator_models:  ["ollama:qwen3-vl:4b-instruct"]
+judge_config:
+  models:          ["ollama:gemma3:4b", "ollama:qwen3-vl:4b-instruct"]
+  min_score:       3.5
+  rubric_ref:      "./rubrics/qa_helpfulness.md"
+  position_swap:   false                 # true asks every judge twice, which doubles the time
+
+output_format:     "parquet"
+splits:            { train: 1.0 }
+delivery_layout:   "hf"
+emit_datasheet:    true
+
+limits:
+  max_pages_scraped: 100
+  max_llm_tokens:    50000000
+  max_storage_mb:    500
+  max_runtime_seconds: 86400
+  max_cost_usd:      1
