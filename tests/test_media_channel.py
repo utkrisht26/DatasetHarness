@@ -315,12 +315,12 @@ class _StubLLM:
     queries_out: tuple[str, ...] = ("couple dancing beach",)
     known: bool = False
 
-    def decompose(self, goal: str, *, max_aspects: int = 6):
+    def decompose(self, goal: str, *, max_aspects: int = 6, modality: str = "text"):
         from adh.llm import AspectDraft
 
         return [AspectDraft(topic=self.topic, rationale="stub", keywords=("couple", "dancing"))]
 
-    def queries(self, aspect, *, n: int = 4):
+    def queries(self, aspect, *, n: int = 4, modality: str = "text", tried=()):
         return list(self.queries_out)[:n]
 
     def assess_candidate(self, *, target_shape, keywords, sample_text):

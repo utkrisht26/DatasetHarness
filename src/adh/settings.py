@@ -28,12 +28,17 @@ CORS_ORIGINS_ENV = "ADH_CORS_ORIGINS"
 LOG_LEVEL_ENV = "ADH_LOG_LEVEL"
 PII_ENTITIES_ENV = "ADH_PII_ENTITIES"
 OLLAMA_NUM_CTX_ENV = "ADH_OLLAMA_NUM_CTX"
+DISCOVERY_AGENT_ENV = "ADH_DISCOVERY_AGENT"
 
 DEFAULT_DISCOVERY_MODEL = "openai:gpt-4o-mini"
 DEFAULT_LOG_LEVEL = "INFO"
 # Context window requested from a local Ollama model. Its own default (~4096) silently
 # drops the start of a longer prompt.
 DEFAULT_OLLAMA_NUM_CTX = 8192
+# How a configured discovery model is used: "planner" asks it a handful of bounded questions
+# per job, "deep" lets it drive a deepagents research loop (roughly 80 calls).
+DEFAULT_DISCOVERY_AGENT = "planner"
+VALID_DISCOVERY_AGENTS = frozenset({"planner", "deep"})
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 
@@ -70,6 +75,16 @@ class Settings(BaseModel):
     log_level: str = DEFAULT_LOG_LEVEL
     pii_entities: tuple[str, ...] = ()
     ollama_num_ctx: int = Field(default=DEFAULT_OLLAMA_NUM_CTX, ge=2048)
+    discovery_agent: str = DEFAULT_DISCOVERY_AGENT
+
+    @field_validator("discovery_agent")
+    @classmethod
+    def _known_discovery_agent(cls, value: str) -> str:
+        normalized = value.strip().lower()
+        if normalized not in VALID_DISCOVERY_AGENTS:
+            expected = ", ".join(sorted(VALID_DISCOVERY_AGENTS))
+            raise ValueError(f"{DISCOVERY_AGENT_ENV} must be one of: {expected}")
+        return normalized
 
     @field_validator("pii_entities")
     @classmethod
@@ -138,6 +153,7 @@ class Settings(BaseModel):
             log_level=_optional(source.get(LOG_LEVEL_ENV)) or DEFAULT_LOG_LEVEL,
             pii_entities=_csv(source.get(PII_ENTITIES_ENV)),
             ollama_num_ctx=_optional(source.get(OLLAMA_NUM_CTX_ENV)) or DEFAULT_OLLAMA_NUM_CTX,
+            discovery_agent=_optional(source.get(DISCOVERY_AGENT_ENV)) or DEFAULT_DISCOVERY_AGENT,
         )
 
     @staticmethod

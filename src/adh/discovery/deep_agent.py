@@ -1413,21 +1413,27 @@ class DeepAgentDiscoveryAgent:
 # ------------------------------------------------------------------- fallback
 @dataclass
 class FallbackDiscoveryAgent:
-    """Primary discovery agent with a deterministic safety net (decision 3).
+    """Primary discovery agent with a simpler agent behind it (decision 3).
 
-    Any primary failure — missing API key, transport error, recursion cap, junk
-    structured output — degrades to the heuristic :class:`SourceDiscoveryAgent`
-    instead of failing the run; the produced plan says so in its notes.
+    Any primary failure (recursion cap, no progress, junk structured output) degrades to
+    ``fallback`` instead of failing the run, and the produced plan says so in its notes.
+    With a model-planned fallback an unusable model still surfaces as an outage, because
+    the fallback needs the same model.
     """
 
     primary: DiscoveryAgent
-    fallback: DiscoveryAgent = field(default_factory=SourceDiscoveryAgent)
+    fallback: SourceDiscoveryAgent = field(default_factory=SourceDiscoveryAgent)
+    fallback_name: str = "heuristic"
 
     def discover(self, spec: JobSpec, work_dir: Path) -> FetchPlan:
         try:
             return self.primary.discover(spec, work_dir=work_dir)
         except Exception as exc:  # noqa: BLE001 - the fallback is the contract
-            logger.warning("deep discovery failed (%s); using heuristic agent", exc)
+            logger.warning("deep discovery failed (%s); using the fallback agent", exc)
             plan = self.fallback.discover(spec, work_dir=work_dir)
-            plan.notes.append(f"deep discovery failed ({exc}); heuristic fallback plan")
+            plan.notes.append(f"deep discovery failed ({exc}); {self.fallback_name} fallback plan")
             return plan
+
+    def rediscover(self, spec: JobSpec, aspect: Aspect, *, existing: FetchPlan) -> FetchPlan:
+        """One thin aspect does not need an open-ended research loop: use the fallback."""
+        return self.fallback.rediscover(spec, aspect, existing=existing)

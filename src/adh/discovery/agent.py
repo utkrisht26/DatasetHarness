@@ -16,7 +16,8 @@ The approval gate and coverage-gap re-discovery live in sibling modules.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from collections.abc import Iterator
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlparse
@@ -30,13 +31,17 @@ from adh.contract import (
 )
 from adh.contract.licenses import normalize_license
 from adh.junk import is_junk_source
-from adh.llm import AspectDraft, HeuristicLLMProvider, LLMProvider
+from adh.llm import (
+    AspectDraft,
+    CandidateAssessment,
+    CandidateText,
+    HeuristicLLMProvider,
+    LLMProvider,
+)
 from adh.search import (
-    DatasetHit,
     DatasetRegistry,
     InMemoryDatasetRegistry,
     InMemorySearchProvider,
-    SearchHit,
     SearchProvider,
 )
 from adh.telemetry import current_telemetry
@@ -51,9 +56,10 @@ if TYPE_CHECKING:
 class DiscoveryAgent(Protocol):
     """The discovery seam: anything that turns a JobSpec into a FetchPlan.
 
-    Two implementations (step-2 plan, decision 3): the hand-coded
-    :class:`SourceDiscoveryAgent` (heuristic, offline/no-key fallback) and the
-    deepagents-driven :class:`adh.discovery.deep_agent.DeepAgentDiscoveryAgent`.
+    :class:`SourceDiscoveryAgent` is the default: a fixed loop that asks its
+    :class:`~adh.llm.LLMProvider` a handful of questions. The deepagents-driven
+    :class:`adh.discovery.deep_agent.DeepAgentDiscoveryAgent` lets the model steer every
+    step instead, for roughly 80 model calls a run, and is opt-in.
     """
 
     def discover(self, spec: JobSpec, work_dir: Path) -> FetchPlan:
@@ -65,6 +71,11 @@ class DiscoveryAgent(Protocol):
 class DiscoveryConfig:
     """Tunable thresholds for routing + ranking (safe, documented defaults)."""
 
+    max_aspects: int = 6
+    # Plan one topic per this many target records (at least two), because a 10-record job is
+    # not worth researching six topics. Only for a provider whose topics cover the goal
+    # however few there are; cutting the heuristic's goal fragments would drop content.
+    records_per_aspect: int | None = None
     queries_per_aspect: int = 4
     max_candidates_per_aspect: int = 8
     dataset_shape_threshold: float = 0.35  # reuse a dataset only if it plausibly matches
@@ -79,13 +90,30 @@ class DiscoveryConfig:
     freshness_penalty: float = 0.2
 
 
+@dataclass(frozen=True)
+class _Unjudged:
+    """A search hit that passed policy, with the text it will be judged on."""
+
+    candidate: CandidateSource
+    sample: str
+
+
+def _draft(aspect: Aspect) -> AspectDraft:
+    """The provider's view of a planned aspect."""
+    return AspectDraft(aspect.topic, aspect.rationale, aspect.keywords)
+
+
+def _aspect_queries(aspects: list[Aspect]) -> Iterator[tuple[Aspect, str]]:
+    return ((aspect, query) for aspect in aspects for query in aspect.queries)
+
+
 @dataclass
 class SourceDiscoveryAgent:
     """Runs the discovery loop against injectable ports.
 
     Defaults are the offline/deterministic implementations so the agent is usable
     and testable with no configuration; production injects model- and network-backed
-    providers (deepagents, HF Hub, SearXNG/Crawl4AI).
+    providers (:class:`adh.discovery.planner.ModelPlanner`, HF Hub, live web search).
     """
 
     llm: LLMProvider = field(default_factory=HeuristicLLMProvider)
@@ -107,35 +135,12 @@ class SourceDiscoveryAgent:
             return self._fixed_plan(spec, job_id, notes)
 
         aspects = self._aspects(spec)
-        query_plan = self._query_plan(aspects)
-        self._persist_search_plan(spec, work_dir, aspects, query_plan)
-        ranked: list[RankedSource] = []
-        synthesis_aspects: list[Aspect] = []
+        self._persist_search_plan(spec, work_dir, aspects)
+        found, synthesis_aspects = self._research(aspects, spec, notes)
 
-        for aspect in aspects:
-            channel, sources = self._route_aspect(
-                aspect,
-                spec,
-                queries=query_plan[aspect.aspect_id],
-                notes=notes,
-            )
-            if channel == SourceChannel.SYNTHESIS:
-                synthesis_aspects.append(aspect)
-                notes.append(f"aspect {aspect.aspect_id!r} routed to synthesis (model-known)")
-            elif channel == SourceChannel.MEDIA and not sources:
-                notes.append(
-                    f"aspect {aspect.aspect_id!r} routed to MEDIA but produced no sources "
-                    "(no media provider configured, or no clips passed evaluation) — coverage gap"
-                )
-            elif sources:
-                ranked.extend(sources)
-            else:
-                notes.append(f"aspect {aspect.aspect_id!r} found no viable source (coverage gap)")
-
-        ranked = self._dedupe_and_rank(ranked)
         return FetchPlan(
             job_id=job_id,
-            sources=tuple(ranked),
+            sources=tuple(self._dedupe_and_rank(found)),
             synthesis_aspects=tuple(synthesis_aspects),
             aspects=tuple(aspects),
             notes=notes,
@@ -149,10 +154,14 @@ class SourceDiscoveryAgent:
         """
         job_id = spec.job_id or spec.name
         seen = {s.candidate.locator for s in existing.sources}
+        # Ask for queries that were not tried yet; a provider with none left repeats the
+        # old ones, which can still surface hits that were cut from the first plan.
+        fresh_queries = self._queries(_draft(aspect), spec, tried=aspect.queries)
+        retry = replace(aspect, queries=fresh_queries or aspect.queries)
         skipped: list[str] = []
-        _, fresh = self._route_aspect(aspect, spec, exclude_locators=seen, notes=skipped)
-        merged = list(existing.sources) + [s for s in fresh if s.candidate.locator not in seen]
-        merged = self._dedupe_and_rank(merged)
+        found, _ = self._research([retry], spec, skipped, exclude=seen)
+        fresh = [s for s in found if s.candidate.locator not in seen]
+        searched = replace(aspect, queries=tuple(dict.fromkeys((*aspect.queries, *fresh_queries))))
         notes = (
             list(existing.notes)
             + [f"re-discovery for aspect {aspect.aspect_id!r}: +{len(fresh)} candidate(s)"]
@@ -160,24 +169,48 @@ class SourceDiscoveryAgent:
         )
         return FetchPlan(
             job_id=job_id,
-            sources=tuple(merged),
+            sources=tuple(self._dedupe_and_rank([*existing.sources, *fresh])),
             synthesis_aspects=existing.synthesis_aspects,
-            aspects=existing.aspects,
+            aspects=tuple(
+                searched if a.aspect_id == aspect.aspect_id else a for a in existing.aspects
+            ),
             notes=notes,
         )
 
     # ------------------------------------------------------------------ aspects
     def _aspects(self, spec: JobSpec) -> list[Aspect]:
-        drafts = self.llm.decompose(self._goal_text(spec))
+        limit = self.config.max_aspects
+        records, share = spec.target_size.records, self.config.records_per_aspect
+        if records is not None and share is not None:
+            limit = min(limit, max(2, -(-records // share)))
+        drafts = self.llm.decompose(
+            self._goal_text(spec),
+            max_aspects=limit,
+            modality=spec.modality,
+        )
         return [
             Aspect(
                 aspect_id=f"a{i}",
                 topic=d.topic,
                 rationale=d.rationale,
                 keywords=d.keywords,
+                queries=tuple(
+                    dict.fromkeys(q.strip() for q in self._queries(d, spec) if q.strip())
+                ),
             )
             for i, d in enumerate(drafts)
         ]
+
+    def _queries(
+        self, draft: AspectDraft, spec: JobSpec, *, tried: tuple[str, ...] = ()
+    ) -> tuple[str, ...]:
+        """The queries planned with the aspect, or fresh ones when it has none left."""
+        planned = tuple(q for q in draft.queries if q not in tried)
+        return planned or tuple(
+            self.llm.queries(
+                draft, n=self.config.queries_per_aspect, modality=spec.modality, tried=tried
+            )
+        )
 
     @staticmethod
     def _goal_text(spec: JobSpec) -> str:
@@ -187,23 +220,13 @@ class SourceDiscoveryAgent:
     def _target_shape(spec: JobSpec) -> str:
         return target_shape(spec)
 
-    def _query_plan(self, aspects: list[Aspect]) -> dict[str, tuple[str, ...]]:
-        """Generate every aspect query before any provider is called."""
-        plan: dict[str, tuple[str, ...]] = {}
-        for aspect in aspects:
-            draft = AspectDraft(aspect.topic, aspect.rationale, aspect.keywords)
-            queries = self.llm.queries(draft, n=self.config.queries_per_aspect)
-            plan[aspect.aspect_id] = tuple(dict.fromkeys(q.strip() for q in queries if q.strip()))
-        return plan
-
-    @staticmethod
     def _persist_search_plan(
+        self,
         spec: JobSpec,
         work_dir: Path,
         aspects: list[Aspect],
-        query_plan: dict[str, tuple[str, ...]],
     ) -> None:
-        """Persist the heuristic agent's plan when running inside an observable job."""
+        """Persist the search plan before any search, when running inside an observable job."""
         telemetry = current_telemetry()
         if telemetry is None:
             return
@@ -214,25 +237,25 @@ class SourceDiscoveryAgent:
             SourceChannel.WEB,
             SourceChannel.MEDIA,
         }
-        all_queries = list(
-            dict.fromkeys(query for queries in query_plan.values() for query in queries)
-        )
+        all_queries = list(dict.fromkeys(query for aspect in aspects for query in aspect.queries))
         queries = {
             channel.value: all_queries if channel in searchable else []
             for channel in (SourceChannel.DATASETS, SourceChannel.WEB, SourceChannel.MEDIA)
         }
         payload = {
-            "agent": "heuristic-agent",
+            "agent": "heuristic-agent"
+            if isinstance(self.llm, HeuristicLLMProvider)
+            else type(self.llm).__name__,
             "aspects": [
                 {
                     "aspect_id": aspect.aspect_id,
                     "topic": aspect.topic,
-                    "queries": list(query_plan[aspect.aspect_id]),
+                    "queries": list(aspect.queries),
                 }
                 for aspect in aspects
             ],
             "queries": queries,
-            "rationale": "deterministic fallback plan generated before provider search",
+            "rationale": "complete plan generated before any provider search",
             "allowed_channels": sorted(channel.value for channel in enabled),
         }
         research_dir = Path(work_dir) / "research"
@@ -249,83 +272,89 @@ class SourceDiscoveryAgent:
             with path.open("w", encoding="utf-8") as stream:
                 json.dump(payload, stream, indent=2)
 
-    # ------------------------------------------------------------------ routing
-    def _route_aspect(
+    # ------------------------------------------------------------------ research
+    def _research(
         self,
-        aspect: Aspect,
+        aspects: list[Aspect],
         spec: JobSpec,
+        notes: list[str],
         *,
-        exclude_locators: set[str] | None = None,
-        queries: tuple[str, ...] | None = None,
-        notes: list[str] | None = None,
-    ) -> tuple[SourceChannel, list[RankedSource]]:
-        """Route one aspect to a channel and return its evaluated sources.
+        exclude: set[str] | None = None,
+    ) -> tuple[list[RankedSource], list[Aspect]]:
+        """Find sources for ``aspects``; returns them with the aspects left to synthesis.
 
-        Skipped candidates are explained in ``notes`` (the plan's notes) when given.
-
-        Reuse > crawl > synthesize, each gated by a shape-match threshold.
+        Reuse > crawl > synthesize, each gated by a shape-match threshold. One stage runs
+        for every open aspect before the next starts, so a query two aspects share is
+        searched once and the judge sees one list instead of one candidate at a time.
         """
+        exclude = exclude or set()
         channels = spec.discovery.channels
-        exclude = exclude_locators or set()
-        draft = AspectDraft(aspect.topic, aspect.rationale, aspect.keywords)
-        planned_queries = (
-            queries
-            if queries is not None
-            else tuple(self.llm.queries(draft, n=self.config.queries_per_aspect))
-        )
-
-        # 0) media channel (media modalities: video/image): real assets, before
-        #    any text path. Without a configured provider this reports a loud gap
-        #    rather than silently crawling text *about* the media (the b6b176e6
-        #    failure mode).
+        # Media modalities want real assets. Without a configured provider this reports a
+        # loud gap rather than silently crawling text *about* the media (the b6b176e6
+        # failure mode).
         if is_media_modality(spec.modality) and SourceChannel.MEDIA in channels:
-            if self.media_provider is not None:
-                media = self._media_for(aspect, draft, spec, exclude, planned_queries)
+            return self._media_sources(aspects, spec, notes, exclude), []
+
+        found: list[RankedSource] = []
+        open_aspects = list(aspects)
+        stages = (
+            (SourceChannel.DATASETS, self._dataset_hits, self.config.dataset_shape_threshold),
+            (SourceChannel.WEB, self._web_hits, self.config.web_shape_threshold),
+        )
+        for channel, search, threshold in stages:
+            if channel not in channels or not open_aspects:
+                continue
+            judged = self._judge(search(open_aspects, spec, exclude, notes), open_aspects, spec)
+            still_open = []
+            for aspect in open_aspects:
                 passing = [
                     s
-                    for s in media
-                    if s.evaluation.shape_match >= self.config.media_shape_threshold
+                    for s in judged
+                    if s.candidate.aspect_id == aspect.aspect_id
+                    and s.evaluation.shape_match >= threshold
                 ]
-                if passing:
-                    return SourceChannel.MEDIA, self._rank_and_limit(passing)
-            return SourceChannel.MEDIA, []
+                found.extend(self._rank_and_limit(passing))
+                if not passing:
+                    still_open.append(aspect)
+            open_aspects = still_open
 
-        # 1) datasets channel (reuse first)
-        if SourceChannel.DATASETS in channels:
-            ds = self._datasets_for(aspect, draft, spec, exclude, planned_queries)
-            passing = [
-                s for s in ds if s.evaluation.shape_match >= self.config.dataset_shape_threshold
-            ]
-            if passing:
-                return SourceChannel.DATASETS, self._rank_and_limit(passing)
+        synthesis: list[Aspect] = []
+        for aspect in open_aspects:
+            if SourceChannel.SYNTHESIS in channels and self.llm.domain_is_model_known(
+                _draft(aspect)
+            ):
+                synthesis.append(aspect)
+                notes.append(f"aspect {aspect.aspect_id!r} routed to synthesis (model-known)")
+            else:
+                notes.append(f"aspect {aspect.aspect_id!r} found no viable source (coverage gap)")
+        return found, synthesis
 
-        # 2) web channel (crawl when no ready dataset)
-        if SourceChannel.WEB in channels:
-            web = self._web_for(
-                aspect, draft, spec, exclude, planned_queries, notes if notes is not None else []
+    def _media_sources(
+        self, aspects: list[Aspect], spec: JobSpec, notes: list[str], exclude: set[str]
+    ) -> list[RankedSource]:
+        found: list[RankedSource] = []
+        for aspect in aspects:
+            media = (
+                self._media_for(aspect, _draft(aspect), spec, exclude, aspect.queries)
+                if self.media_provider is not None
+                else []
             )
             passing = [
-                s for s in web if s.evaluation.shape_match >= self.config.web_shape_threshold
+                s for s in media if s.evaluation.shape_match >= self.config.media_shape_threshold
             ]
-            if passing:
-                return SourceChannel.WEB, self._rank_and_limit(passing)
+            found.extend(self._rank_and_limit(passing))
+            if not passing:
+                notes.append(
+                    f"aspect {aspect.aspect_id!r} routed to MEDIA but produced no sources "
+                    "(no media provider configured, or no clips passed evaluation) — coverage gap"
+                )
+        return found
 
-        # 3) synthesis (model already knows the domain)
-        if SourceChannel.SYNTHESIS in channels and self.llm.domain_is_model_known(draft):
-            return SourceChannel.SYNTHESIS, []
-
-        return SourceChannel.WEB, []  # nothing viable
-
-    def _datasets_for(
-        self,
-        aspect: Aspect,
-        draft: AspectDraft,
-        spec: JobSpec,
-        exclude: set[str],
-        queries: tuple[str, ...],
-    ) -> list[RankedSource]:
-        out: list[RankedSource] = []
-        for query in queries:
+    def _dataset_hits(
+        self, aspects: list[Aspect], spec: JobSpec, exclude: set[str], notes: list[str]
+    ) -> list[_Unjudged]:
+        out: list[_Unjudged] = []
+        for aspect, query in _aspect_queries(aspects):
             for hit in self.registry.search(query, limit=self.config.max_candidates_per_aspect):
                 if hit.locator in exclude:
                     continue
@@ -341,20 +370,14 @@ class SourceDiscoveryAgent:
                     discovered_via=query,
                 )
                 sample = self.registry.sample(hit.dataset_id) or hit.description
-                out.append(self._evaluate(cand, draft, spec, sample, hit=hit))
+                out.append(_Unjudged(cand, sample))
         return out
 
-    def _web_for(
-        self,
-        aspect: Aspect,
-        draft: AspectDraft,
-        spec: JobSpec,
-        exclude: set[str],
-        queries: tuple[str, ...],
-        notes: list[str],
-    ) -> list[RankedSource]:
-        out: list[RankedSource] = []
-        for query in queries:
+    def _web_hits(
+        self, aspects: list[Aspect], spec: JobSpec, exclude: set[str], notes: list[str]
+    ) -> list[_Unjudged]:
+        out: list[_Unjudged] = []
+        for aspect, query in _aspect_queries(aspects):
             for hit in self.search.search(query, limit=self.config.max_candidates_per_aspect):
                 if hit.url in exclude or not self._domain_allowed(hit.url, spec):
                     continue
@@ -377,7 +400,7 @@ class SourceDiscoveryAgent:
                     published=hit.published,
                     discovered_via=query,
                 )
-                out.append(self._evaluate(cand, draft, spec, hit.snippet))
+                out.append(_Unjudged(cand, hit.snippet))
         return out
 
     def _media_for(
@@ -417,20 +440,46 @@ class SourceDiscoveryAgent:
         return out
 
     # ------------------------------------------------------------------ eval
+    def _judge(
+        self, hits: list[_Unjudged], aspects: list[Aspect], spec: JobSpec
+    ) -> list[RankedSource]:
+        """Have the provider judge every hit as one list, then score them here."""
+        if not hits:
+            return []
+        drafts = {a.aspect_id: _draft(a) for a in aspects}
+        assessments = self.llm.assess_candidates(
+            [
+                CandidateText(
+                    aspect=drafts[h.candidate.aspect_id],
+                    title=h.candidate.title,
+                    locator=h.candidate.locator,
+                    text=h.sample,
+                )
+                for h in hits
+            ],
+            goal=self._goal_text(spec),
+            target_shape=self._target_shape(spec),
+        )
+        return [
+            self._ranked(hit.candidate, assessment, spec)
+            for hit, assessment in zip(hits, assessments, strict=True)
+        ]
+
     def _evaluate(
-        self,
-        cand: CandidateSource,
-        draft: AspectDraft,
-        spec: JobSpec,
-        sample_text: str,
-        *,
-        hit: DatasetHit | SearchHit | None = None,
+        self, cand: CandidateSource, draft: AspectDraft, spec: JobSpec, sample_text: str
     ) -> RankedSource:
+        """Judge one media hit from its title and tags."""
         assessment = self.llm.assess_candidate(
             target_shape=self._target_shape(spec),
             keywords=draft.keywords,
             sample_text=sample_text,
         )
+        return self._ranked(cand, assessment, spec)
+
+    def _ranked(
+        self, cand: CandidateSource, assessment: CandidateAssessment, spec: JobSpec
+    ) -> RankedSource:
+        """Add the verdicts that stay harness-side: license, freshness, score."""
         lic_ok = license_ok(cand.license, spec)
         fresh_ok = freshness_ok(cand.published, spec)
         score = score_candidate(

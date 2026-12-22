@@ -13,8 +13,10 @@ from .models import (
 from .provider import (
     AspectDraft,
     CandidateAssessment,
+    CandidateText,
     HeuristicLLMProvider,
     LLMProvider,
+    topic_keywords,
 )
 from .structured import BadReplyError, ask_structured
 from .usage import TokenUsage, UsageTracker
@@ -24,6 +26,8 @@ __all__ = [
     "HeuristicLLMProvider",
     "AspectDraft",
     "CandidateAssessment",
+    "CandidateText",
+    "topic_keywords",
     "build_chat_model",
     "DEFAULT_CHAT_MODEL",
     "GENERATOR_MODELS_ENV",

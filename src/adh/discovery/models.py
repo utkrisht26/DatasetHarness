@@ -21,6 +21,8 @@ class Aspect:
     topic: str
     rationale: str
     keywords: tuple[str, ...]
+    # Every query searched for this aspect so far, so re-discovery asks something new.
+    queries: tuple[str, ...] = ()
 
     def to_dict(self) -> dict:
         return {
@@ -28,6 +30,7 @@ class Aspect:
             "topic": self.topic,
             "rationale": self.rationale,
             "keywords": list(self.keywords),
+            "queries": list(self.queries),
         }
 
     @classmethod
@@ -37,6 +40,7 @@ class Aspect:
             topic=data["topic"],
             rationale=data.get("rationale", ""),
             keywords=tuple(data.get("keywords", [])),
+            queries=tuple(data.get("queries", [])),
         )
 
 
