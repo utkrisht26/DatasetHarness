@@ -53,13 +53,21 @@ def _no_developer_configuration(monkeypatch, _isolate_process_environ):
             or name.lower().endswith("_proxy")
         ):
             monkeypatch.delenv(name)
-    # The live registry queries the HF Hub even without a key; discovery under test
+    # The live ports query the web and the HF Hub even without a key; discovery under test
     # runs on the deterministic in-memory ports instead.
+    real_live_ports = adh.runtime.live_ports
     monkeypatch.setattr(
         adh.runtime,
         "live_ports",
         lambda: (InMemorySearchProvider(), InMemoryDatasetRegistry()),
     )
+    return real_live_ports
+
+
+@pytest.fixture
+def real_live_ports(_no_developer_configuration):
+    """The function the guard above replaces, for the tests that are about it."""
+    return _no_developer_configuration
 
 
 _DEVELOPER_ENV_PREFIXES = ("ADH_",)

@@ -21,25 +21,33 @@ logger = logging.getLogger(__name__)
 
 
 def live_ports() -> tuple:
-    """Best live search/registry ports available; in-memory stubs otherwise.
+    """Live search and dataset-registry ports; an in-memory registry stub without its extra.
 
-    Web meta-search selects the Tavily adapter when ``TAVILY_API_KEY`` is set
-    (and the ``search`` extra is installed); the in-memory stub remains the
-    offline default so discovery never hard-fails for want of a key.
+    A general search engine the user configured is used alone: Tavily (``TAVILY_API_KEY``)
+    and/or their own SearXNG (``ADH_SEARXNG_URL``). Without one, web search still works
+    with no account, over Wikipedia and Hacker News.
     """
-    from adh.search import InMemoryDatasetRegistry, InMemorySearchProvider
+    from adh.search import (
+        HackerNewsSearch,
+        InMemoryDatasetRegistry,
+        SearxngSearch,
+        WebSearch,
+        WikipediaSearch,
+    )
 
-    tavily_key = get_settings().tavily_api_key_value
-    if tavily_key:
+    settings = get_settings()
+    engines: list = []
+    if settings.tavily_api_key_value:
         try:
             from adh.search.tavily_provider import TavilySearchProvider
 
-            search = TavilySearchProvider(api_key=tavily_key)
+            engines.append(TavilySearchProvider(api_key=settings.tavily_api_key_value))
         except Exception as exc:  # pragma: no cover - needs the search extra
-            logger.warning("Tavily search unavailable (%s); using in-memory stub", exc)
-            search = InMemorySearchProvider()
-    else:
-        search = InMemorySearchProvider()
+            logger.warning("Tavily search unavailable (%s); searching without a key", exc)
+    if settings.searxng_url:
+        engines.append(SearxngSearch(settings.searxng_url))
+    engines = engines or [WikipediaSearch(), HackerNewsSearch()]
+    search = engines[0] if len(engines) == 1 else WebSearch(engines)
     try:
         from adh.search.hf_registry import HfDatasetRegistry
 

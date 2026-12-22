@@ -29,25 +29,28 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
+import json
 import logging
+import re
 import socket
 import threading
 import time
 import urllib.error
 import urllib.request
 import urllib.robotparser
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlencode, urljoin, urlsplit
 
 logger = logging.getLogger(__name__)
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 _MAX_REDIRECTS = 5
 _CHUNK_BYTES = 64 * 1024
+_CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([\w-]+)", re.IGNORECASE)
 _HTML_TYPES = ("text/html", "application/xhtml+xml")
 # "Too many requests" and "overloaded": worth one more try once the server says when.
 _RETRY_STATUS = frozenset({429, 503})
@@ -301,6 +304,27 @@ def retry_after_seconds(value: str | None) -> float | None:
     return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
 
 
+def decode_html(body: bytes, content_type: str = "") -> str:
+    """Page bytes as text, in the encoding the header or the page itself declares.
+
+    Pages that declare nothing are UTF-8 today or Windows-1252 from before it.
+    """
+    declared = _CHARSET_RE.search(content_type) or _CHARSET_RE.search(
+        body[:2048].decode("ascii", errors="ignore")
+    )
+    if declared:
+        try:
+            return body.decode(declared.group(1), errors="replace")
+        except LookupError:  # an encoding nobody knows
+            pass
+    try:
+        return body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        # A cap can cut the last character in half; anything earlier is another encoding.
+        cut_short = exc.start >= len(body) - 3
+        return body.decode("utf-8" if cut_short else "cp1252", errors="replace")
+
+
 def _default_httpx_client() -> Any:
     """Live httpx transport; redirects DISABLED (per-hop revalidation owns
     them). Lazy import keeps the core stdlib-only — without the media extra,
@@ -379,8 +403,22 @@ class PoliteFetcher:
                 if not ctype.startswith(_HTML_TYPES):
                     raise PageSkipped(f"content-type {ctype or 'unknown'!r} is not HTML")
                 budget = self.max_chars if max_chars is None else max_chars
-                return HtmlPage(current, self._read_capped(resp.raw, current, budget), status)
+                body = self._read_capped(resp.raw, current, budget)
+                return HtmlPage(current, decode_html(body, ctype), status)
         raise PageSkipped(f"exceeded {_MAX_REDIRECTS} redirects")
+
+    # ------------------------------------------------------------------ json
+    def fetch_json(self, url: str, params: Mapping[str, object] | None = None) -> Any:
+        """GET a public JSON API at the same pace, obeying the same ``Retry-After``.
+
+        robots.txt is not consulted: it speaks to crawlers, and sites that offer an API
+        commonly keep crawlers out of it. Raises :class:`PageSkipped` on an HTTP error.
+        """
+        target = f"{url}?{urlencode(params)}" if params else url
+        with contextlib.closing(self._request(target, respect_robots=False)) as resp:
+            if resp.status != 200:  # noqa: PLR2004 - an API answers directly or not at all
+                raise PageSkipped(f"HTTP {resp.status}", status=resp.status)
+            return json.loads(self._read_capped(resp.raw, url, self.max_chars))  # bytes: UTF-8
 
     # ---------------------------------------------------------------- stream
     def stream(
@@ -527,7 +565,7 @@ class PoliteFetcher:
             )
 
     @staticmethod
-    def _read_capped(response: Any, url: str, max_chars: int) -> str:
+    def _read_capped(response: Any, url: str, max_chars: int) -> bytes:
         buf = bytearray()
         truncated = False
         for chunk in response.iter_bytes(chunk_size=_CHUNK_BYTES):
@@ -537,7 +575,7 @@ class PoliteFetcher:
                 break
         if truncated:
             logger.warning("HTML body from %s truncated at %d chars", url, max_chars)
-        return bytes(buf[:max_chars]).decode("utf-8", errors="replace")
+        return bytes(buf[:max_chars])
 
 
 @dataclass(frozen=True)

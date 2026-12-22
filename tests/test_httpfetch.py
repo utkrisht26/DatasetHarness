@@ -20,6 +20,7 @@ from adh.net.httpfetch import (
     SSRFPolicy,
     UnsupportedContentType,
     UrlBlocked,
+    decode_html,
     retry_after_seconds,
 )
 
@@ -511,3 +512,30 @@ def test_the_proxy_itself_is_not_mistaken_for_a_rebound_peer(behind_proxy):
     fetcher, _, _ = _fetcher(FakeClient({"https://example.com/p": page}))
 
     assert fetcher.fetch_html("https://example.com/p") == "<html/>"
+
+
+# ------------------------------------------------------------------ encodings
+@pytest.mark.parametrize(
+    ("body", "header", "expected"),
+    [
+        ("café".encode(), "text/html", "café"),
+        ("café".encode("latin-1"), "text/html; charset=ISO-8859-1", "café"),
+        ('<meta charset="windows-1251">да'.encode("cp1251"), "text/html", "да"),
+        ("“café”".encode("cp1252"), "text/html", "“café”"),  # declares nothing
+        ("café".encode(), "text/html; charset=made-up", "café"),
+        ("café".encode()[:-1], "text/html", "caf"),  # the size cap split a character
+    ],
+)
+def test_pages_are_decoded_in_their_own_encoding(body, header, expected):
+    assert expected in decode_html(body, header)
+
+
+def test_fetch_json_paces_requests_but_leaves_robots_txt_to_crawlers():
+    url = "https://example.com/api?q=a+b"
+    client = FakeClient({url: FakeResponse(body=b'{"hits": [1]}')})
+    fetcher, client, _ = _fetcher(client, robots={"example.com": "User-agent: *\nDisallow: /api"})
+
+    assert fetcher.fetch_json("https://example.com/api", {"q": "a b"}) == {"hits": [1]}
+    client.responses[url] = FakeResponse(status_code=500)
+    with pytest.raises(PageSkipped, match="HTTP 500"):
+        fetcher.fetch_json("https://example.com/api", {"q": "a b"})

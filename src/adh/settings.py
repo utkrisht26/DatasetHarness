@@ -29,6 +29,7 @@ LOG_LEVEL_ENV = "ADH_LOG_LEVEL"
 PII_ENTITIES_ENV = "ADH_PII_ENTITIES"
 OLLAMA_NUM_CTX_ENV = "ADH_OLLAMA_NUM_CTX"
 DISCOVERY_AGENT_ENV = "ADH_DISCOVERY_AGENT"
+SEARXNG_URL_ENV = "ADH_SEARXNG_URL"
 
 DEFAULT_DISCOVERY_MODEL = "openai:gpt-4o-mini"
 DEFAULT_LOG_LEVEL = "INFO"
@@ -76,6 +77,17 @@ class Settings(BaseModel):
     pii_entities: tuple[str, ...] = ()
     ollama_num_ctx: int = Field(default=DEFAULT_OLLAMA_NUM_CTX, ge=2048)
     discovery_agent: str = DEFAULT_DISCOVERY_AGENT
+    searxng_url: str | None = None  # a SearXNG the user runs; public ones refuse programs
+
+    @field_validator("searxng_url")
+    @classmethod
+    def _searxng_url_is_http(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        parsed = urlsplit(value)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError(f"{SEARXNG_URL_ENV} must be an absolute HTTP(S) URL")
+        return value.rstrip("/")
 
     @field_validator("discovery_agent")
     @classmethod
@@ -154,6 +166,7 @@ class Settings(BaseModel):
             pii_entities=_csv(source.get(PII_ENTITIES_ENV)),
             ollama_num_ctx=_optional(source.get(OLLAMA_NUM_CTX_ENV)) or DEFAULT_OLLAMA_NUM_CTX,
             discovery_agent=_optional(source.get(DISCOVERY_AGENT_ENV)) or DEFAULT_DISCOVERY_AGENT,
+            searxng_url=_optional(source.get(SEARXNG_URL_ENV)),
         )
 
     @staticmethod
