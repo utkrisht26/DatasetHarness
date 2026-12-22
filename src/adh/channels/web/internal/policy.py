@@ -26,7 +26,7 @@ from adh.junk import is_junk_url
 
 from .contracts import CrawlRequest
 from .relevance import KeepAllJudge, RelevanceJudge
-from .scoring import KeywordRelevanceScorer, NullScorer, UrlScorer
+from .scoring import KeywordRelevanceScorer, NullScorer, TopicLinkScorer, UrlScorer
 
 # A dedup key collapses URLs that should count as the same page.
 DedupKey = Callable[[str], str]
@@ -132,8 +132,8 @@ class FrontierPolicy:
     judge: RelevanceJudge = field(default_factory=KeepAllJudge)
     content_threshold: float = 0.0
     query: str = ""
-    # Followed pages under this many tokens are not kept, but their links are still
-    # followed (navigation pages lead to articles). The seed is always kept.
+    # Pages under this many tokens are not kept, but their links are still followed
+    # (navigation pages lead to articles).
     min_content_tokens: int = 0
 
 
@@ -144,6 +144,7 @@ def assemble_policy(
     content_threshold: float = 0.0,
     min_content_tokens: int = 0,
     score_urls_by_keyword: bool = False,
+    topic_links_first: bool = False,
     url_threshold: float = 0.0,
     collapse_versions: bool = False,
     pin_locales: bool = False,
@@ -158,11 +159,12 @@ def assemble_policy(
     link_filter = domain_filter
     if pin_locales:
         link_filter = compose_filters(domain_filter, make_locale_filter())
-    scorer: UrlScorer = (
-        KeywordRelevanceScorer.from_seed(request.url, request.keywords)
-        if score_urls_by_keyword
-        else NullScorer()
-    )
+    scorer: UrlScorer = NullScorer()
+    if score_urls_by_keyword:
+        scorer = KeywordRelevanceScorer.from_seed(request.url, request.keywords)
+    elif topic_links_first and request.keywords:
+        scorer = TopicLinkScorer.from_seed(request.url, request.keywords)
+        url_threshold = max(url_threshold, 0.01)  # drops only off-site links that match nothing
     return FrontierPolicy(
         dedup_key=collapsed_version_key if collapse_versions else exact_url_key,
         link_filter=link_filter,

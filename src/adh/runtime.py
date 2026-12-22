@@ -149,16 +149,22 @@ def live_media_provider():
 # Followed-page gates for live crawls, calibrated on live run rust-async-50 (pages
 # the generator skipped as non-substantive vs pages that produced records, judged
 # against the aspect's topic + keywords): BM25 >= 0.35 plus >= 200 tokens kept 11/11
-# productive followed pages and dropped 50/60 skipped ones. Seeds are always kept.
+# productive followed pages and dropped 50/60 skipped ones. Seeds are not judged off topic.
 LIVE_CONTENT_THRESHOLD = 0.35
 LIVE_MIN_CONTENT_TOKENS = 200
+LIVE_FETCH_HEADROOM = 3  # pages loaded per page wanted, at most
 
 
 def _live_web_fetcher():
     from adh.channels.web import Crawl4AIContentFetcher
     from adh.channels.web.internal.service import ServiceConfig
 
-    config = ServiceConfig(http_first=True, host_interval_s=0.5)
+    steering = {
+        "config": ServiceConfig(http_first=True, host_interval_s=0.5),
+        "min_content_tokens": LIVE_MIN_CONTENT_TOKENS,
+        "topic_links_first": True,
+        "fetch_headroom": LIVE_FETCH_HEADROOM,
+    }
     try:
         import rank_bm25  # noqa: F401 - the BM25 judge's backend (the `web` extra)
     except ImportError:
@@ -166,14 +172,11 @@ def _live_web_fetcher():
             "[adh] rank_bm25 missing: followed pages are not relevance-judged",
             file=sys.stderr,
         )
-        return Crawl4AIContentFetcher(config=config, min_content_tokens=LIVE_MIN_CONTENT_TOKENS)
+        return Crawl4AIContentFetcher(**steering)
     from adh.channels.web.internal.relevance import Bm25RelevanceJudge
 
     return Crawl4AIContentFetcher(
-        config=config,
-        judge=Bm25RelevanceJudge(),
-        content_threshold=LIVE_CONTENT_THRESHOLD,
-        min_content_tokens=LIVE_MIN_CONTENT_TOKENS,
+        judge=Bm25RelevanceJudge(), content_threshold=LIVE_CONTENT_THRESHOLD, **steering
     )
 
 

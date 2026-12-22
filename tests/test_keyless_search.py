@@ -121,6 +121,8 @@ def test_hacker_news_returns_linked_articles_once():
     assert [(h.title, h.published) for h in hits] == [("Why macros", "2024-05-01")]
     assert hits[0].license_hint is None  # nobody knows; never guess
     assert api.calls[0][1]["optionalWords"] == "rust macros"
+    # "how to write rust macros" would otherwise find articles about how to write
+    assert api.calls[0][1]["removeStopWords"] == "true"
 
 
 def test_hacker_news_is_skipped_for_other_languages(minimal_spec_dict):

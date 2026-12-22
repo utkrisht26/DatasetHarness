@@ -9,7 +9,8 @@ The fetcher returns already-pruned ``fit_markdown`` (Crawl4AI ``PruningContentFi
 
 from __future__ import annotations
 
-from collections import deque
+import logging
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Protocol, runtime_checkable
 
@@ -23,7 +24,10 @@ from adh.channels.web.internal.router import CrawlRouter, OnResult
 from adh.channels.web.internal.contracts import CrawlRequest, CrawlResponse
 from adh.channels.web.internal.relevance import RelevanceJudge
 from adh.channels.web.internal.policy import FrontierPolicy, assemble_policy
+from adh.channels.web.passages import relevant_passages
 from adh.provenance import approx_token_count
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -96,9 +100,15 @@ class Crawl4AIContentFetcher:
     # site-agnostic drift control — pass a Bm25RelevanceJudge / LlmRelevanceJudge.
     judge: RelevanceJudge | None = None
     content_threshold: float = 0.0
-    # Followed pages with fewer tokens than this are not kept (their links still are
-    # followed: navigation pages are how a crawl reaches articles). 0 = keep all.
+    # Pages with fewer tokens than this are not kept (their links still are followed:
+    # navigation pages are how a crawl reaches articles). 0 = keep all.
     min_content_tokens: int = 0
+    # Follow the links that name the topic first, instead of in page order (which starts
+    # with the site's menu).
+    topic_links_first: bool = False
+    # Pages loaded per page wanted, so that a site full of pages the judge turns away
+    # cannot be crawled without end. None = no limit.
+    fetch_headroom: int | None = None
     # Pre-fetch URL/anchor keyword scoring (cheap prioritisation; brittle on sites that
     # don't encode topic in the path). Off by default.
     score_urls_by_keyword: bool = False
@@ -131,6 +141,8 @@ class Crawl4AIContentFetcher:
         ``max_depth`` (override this fetcher's default depth) — directly.
         """
         router = self._ensure_router()
+        if max_fetches is None and self.fetch_headroom is not None:
+            max_fetches = self.fetch_headroom * request.max_pages
         responses = router.run_job(
             request,
             max_pages=request.max_pages,
@@ -156,6 +168,7 @@ class Crawl4AIContentFetcher:
             content_threshold=self.content_threshold,
             min_content_tokens=self.min_content_tokens,
             score_urls_by_keyword=self.score_urls_by_keyword,
+            topic_links_first=self.topic_links_first,
             url_threshold=self.url_threshold,
             collapse_versions=self.collapse_versions,
             pin_locales=self.pin_locales,
@@ -255,9 +268,37 @@ def _saturation_hook(governor, aspect_id: str) -> OnResult:
     return hook
 
 
+# Router events as the user reads them in the run's notes; other events are not outcomes.
+_OUTCOMES = {"running": "loaded", "kept": "kept", "dropped": "off topic", "failed": "failed"}
+_PRUNED = {
+    "thin content": "too short",
+    "empty content": "too short",
+    "redirect duplicate": "repeated",
+    "blocked by robots.txt": "refused by robots.txt",
+}
+
+
+def _tally_hook(tally: Counter[str]) -> Callable[[str, str, dict], None]:
+    """Count what became of each page that was loaded."""
+
+    def hook(event: str, url: str, data: dict) -> None:
+        if event in _OUTCOMES:
+            tally[_OUTCOMES[event]] += 1
+        elif event == "pruned" and data.get("reason") in _PRUNED:
+            tally[_PRUNED[data["reason"]]] += 1
+        if event == "failed":
+            logger.info("could not load %s: %s", url, data.get("error"))
+
+    return hook
+
+
 @dataclass
 class WebChannel:
-    """Acquire web content for an approved source and offload it as corpus chunks."""
+    """Acquire web content for an approved source and offload it as corpus chunks.
+
+    A chunk is one passage about the topic, not one page; see :mod:`.passages`. What became
+    of each page loaded is counted in ``ctx.page_tally``.
+    """
 
     fetcher: ContentFetcher
     name: SourceChannel = SourceChannel.WEB
@@ -265,24 +306,26 @@ class WebChannel:
     def fetch(self, source: RankedSource, ctx: FetchContext) -> list[CorpusChunk]:
         aspect_id = source.candidate.aspect_id
         pages = self._acquire(source, ctx, aspect_id)
+        terms = _relevance_keywords(source, ctx.aspect_terms)
         chunks: list[CorpusChunk] = []
         for page in pages[: ctx.max_items_per_source]:
             if not page.markdown.strip():
                 continue
             license_ = source.candidate.license or page.license_hint or "unknown"
-            chunks.append(
+            chunks.extend(
                 offload(
                     ctx.store,
                     job_id=ctx.job_id,
                     aspect_id=aspect_id,
-                    content=page.markdown,
+                    content=passage,
                     source_channel=SourceChannel.WEB,
                     source_url=page.url,
                     source_license=license_,
-                    chunk_id=make_chunk_id(ctx.job_id, aspect_id, page.markdown),
+                    chunk_id=make_chunk_id(ctx.job_id, aspect_id, passage),
                     discovered_via=source.candidate.discovered_via,
                     fetched_at=ctx.clock(),
                 )
+                for passage in relevant_passages(page.markdown, terms)
             )
         return chunks
 
@@ -299,7 +342,11 @@ class WebChannel:
         fetcher = self.fetcher
         if hasattr(fetcher, "fetch_source"):
             seed = _build_request(source, ctx)
-            return fetcher.fetch_source(seed, on_result=_saturation_hook(ctx.governor, aspect_id))
+            return fetcher.fetch_source(
+                seed,
+                on_result=_saturation_hook(ctx.governor, aspect_id),
+                on_event=_tally_hook(ctx.page_tally),
+            )
 
         pages = fetcher.fetch(source.candidate.locator, max_pages=ctx.max_items_per_source)
         for page in pages[: ctx.max_items_per_source]:

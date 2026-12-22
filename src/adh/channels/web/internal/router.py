@@ -200,7 +200,9 @@ class CrawlRouter:
                 finally:
                     job.frontier.task_done()
 
-        tasks = [asyncio.create_task(worker()) for _ in range(self._workers)]
+        # More workers than pages wanted would load pages that are thrown away.
+        n_workers = max(1, min(self._workers, max_pages))
+        tasks = [asyncio.create_task(worker()) for _ in range(n_workers)]
         try:
             await job.frontier.join()
         finally:
@@ -296,9 +298,10 @@ class CrawlRouter:
                     )
                 return  # drop the page and do not expand its links
         resp = replace(resp, relevance_score=relevance)
-        # Thin-content gate (followed pages only): too little text to ground on, but
-        # navigation pages are how the crawl reaches articles, so expand the links.
-        if req.depth > 0 and job.policy.min_content_tokens > 0:
+        # Thin-content gate: too little text to ground on, but navigation pages are how the
+        # crawl reaches articles, so expand the links. A thin seed is no better than a thin
+        # page it links to: search results often point at an index.
+        if job.policy.min_content_tokens > 0:
             n_tokens = approx_token_count(resp.markdown)
             if n_tokens < job.policy.min_content_tokens:
                 if job.on_event:
@@ -336,7 +339,8 @@ class CrawlRouter:
     def _enqueue_outlinks(self, job: _Job, parent: CrawlRequest, resp: CrawlResponse) -> None:
         """Score each outlink; enqueue the eligible ones, best (highest score) first."""
         policy = job.policy
-        for link in resp.links:
+        scores = policy.url_scorer.score_page(resp.links)
+        for link, score in zip(resp.links, scores, strict=True):
             key = policy.dedup_key(link.url)
             if key in job.seen:
                 continue
@@ -358,7 +362,6 @@ class CrawlRouter:
                                 reason = "locale filter"
                     job.on_event("pruned", link.url, {"reason": reason, "depth": parent.depth + 1})
                 continue
-            score = policy.url_scorer.score(link.url, anchor=link.text)
             if score < policy.url_threshold:
                 if job.on_event:
                     job.on_event(

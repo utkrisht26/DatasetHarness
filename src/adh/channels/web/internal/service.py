@@ -170,7 +170,10 @@ def _default_run_config(
         check_robots_txt=request.respect_robots_txt,
         verbose=False,
         markdown_generator=DefaultMarkdownGenerator(
-            content_filter=PruningContentFilter(threshold=0.48)
+            content_filter=PruningContentFilter(threshold=0.48),
+            # Links are collected separately. Their addresses are a quarter to 40% of a
+            # page's text, and a model reading it pays for every character.
+            options={"ignore_links": True, "ignore_images": True},
         ),
     )
 

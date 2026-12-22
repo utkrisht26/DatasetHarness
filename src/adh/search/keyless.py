@@ -100,6 +100,9 @@ class HackerNewsSearch:
                 # Requires no single word, or most queries of over three words find nothing;
                 # stories that match more of them still come first.
                 "optionalWords": query,
+                # Or "how to write X" finds articles about how to write.
+                "removeStopWords": "true",
+                "queryLanguages": '["en"]',
                 "tags": "story",
                 "hitsPerPage": min(2 * limit, 50),  # some stories have no link or repeat one
             },

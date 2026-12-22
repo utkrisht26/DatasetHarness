@@ -45,7 +45,7 @@ def _discover(spec_dict, tmp_path, planner, engine, **spec_over):
 
 def test_a_topic_with_enough_good_sources_is_not_searched_again(minimal_spec_dict, tmp_path):
     planner = _planner(
-        {"aspects": [_aspect("hygiene"), _aspect("parsing")]},
+        {"subject": "", "aspects": [_aspect("hygiene"), _aspect("parsing")]},
         {"good": [1, 2], "maybe": [3]},  # hygiene has two good pages, parsing none
         {"good": [1], "maybe": []},
     )
@@ -74,7 +74,7 @@ def test_a_topic_with_enough_good_sources_is_not_searched_again(minimal_spec_dic
 
 def test_a_page_is_judged_once_and_belongs_to_one_topic(minimal_spec_dict, tmp_path):
     planner = _planner(
-        {"aspects": [_aspect("hygiene"), _aspect("parsing")]},
+        {"subject": "", "aspects": [_aspect("hygiene"), _aspect("parsing")]},
         {"good": [1, 2], "maybe": []},
         NOTHING,
         NOTHING,
@@ -94,7 +94,7 @@ def test_a_page_is_judged_once_and_belongs_to_one_topic(minimal_spec_dict, tmp_p
 
 
 def test_pages_the_job_may_not_use_are_never_judged(minimal_spec_dict, tmp_path):
-    planner = _planner({"aspects": [_aspect("hygiene")]}, {"good": [1], "maybe": []})
+    planner = _planner({"subject": "", "aspects": [_aspect("hygiene")]}, {"good": [1], "maybe": []})
     engine = _Engine(
         {
             "hygiene explained": [
@@ -114,7 +114,7 @@ def test_pages_the_job_may_not_use_are_never_judged(minimal_spec_dict, tmp_path)
 
 
 def test_a_search_outage_is_reported_as_one(minimal_spec_dict, tmp_path):
-    planner = _planner({"aspects": [_aspect("hygiene")]})
+    planner = _planner({"subject": "", "aspects": [_aspect("hygiene")]})
     plan = _discover(minimal_spec_dict, tmp_path, planner, _Engine(error=OSError("HTTP 429")))
 
     assert "stub search failed: HTTP 429" in plan.notes
@@ -124,7 +124,7 @@ def test_a_search_outage_is_reported_as_one(minimal_spec_dict, tmp_path):
 def test_a_job_no_engine_can_serve_says_what_to_configure(minimal_spec_dict, tmp_path):
     from adh.search import WikipediaSearch
 
-    planner = _planner({"aspects": [_aspect("hygiene")]})
+    planner = _planner({"subject": "", "aspects": [_aspect("hygiene")]})
     plan = _discover(minimal_spec_dict, tmp_path, planner, WikipediaSearch())  # MIT-only job
 
     assert any("ADH_SEARXNG_URL" in note for note in plan.notes)
@@ -138,7 +138,7 @@ def test_searches_run_side_by_side(minimal_spec_dict, tmp_path):
             both_running.wait()  # passes only while another search is under way
             return super().search(query, limit=limit)
 
-    planner = _planner({"aspects": [_aspect("hygiene"), _aspect("parsing")]})
+    planner = _planner({"subject": "", "aspects": [_aspect("hygiene"), _aspect("parsing")]})
     engine = _Waits()
     _discover(minimal_spec_dict, tmp_path, planner, engine)
     assert len(engine.asked) == 4 and not both_running.broken
@@ -148,7 +148,7 @@ def test_searches_run_side_by_side(minimal_spec_dict, tmp_path):
 def test_a_restarted_run_pays_for_nothing_twice(minimal_spec_dict, tmp_path):
     spec = _spec(minimal_spec_dict, discovery={"channels": ["web"]})
     engine = _Engine({"hygiene explained": _hits("https://a.test/1", "https://a.test/2")})
-    script = ({"aspects": [_aspect("hygiene")]}, {"good": [1, 2], "maybe": []})
+    script = ({"subject": "", "aspects": [_aspect("hygiene")]}, {"good": [1, 2], "maybe": []})
 
     def run(resume: bool):
         planner = _planner(*script)
@@ -189,7 +189,8 @@ def test_registries_are_asked_for_the_topics_name(minimal_spec_dict, tmp_path):
     refused = _dataset("org/macros-nc", "Questions about macros. " * 9, "cc-by-nc-4.0")
     registry = _Registry(described, bare, refused)
     planner = _planner(
-        {"aspects": [_aspect("macro hygiene", keyword="rust macros")]}, {"good": [1], "maybe": []}
+        {"subject": "", "aspects": [_aspect("macro hygiene", keyword="rust macros")]},
+        {"good": [1], "maybe": []},
     )
     agent = SourceDiscoveryAgent(llm=planner, registry=registry, config=ENOUGH)
 
@@ -202,7 +203,9 @@ def test_registries_are_asked_for_the_topics_name(minimal_spec_dict, tmp_path):
 
 
 def test_a_registry_outage_leaves_the_web(minimal_spec_dict, tmp_path):
-    planner = _planner({"aspects": [_aspect("hygiene")]}, {"good": [1], "maybe": []}, NOTHING)
+    planner = _planner(
+        {"subject": "", "aspects": [_aspect("hygiene")]}, {"good": [1], "maybe": []}, NOTHING
+    )
     engine = _Engine({"hygiene explained": _hits("https://a.test/1")})
     agent = SourceDiscoveryAgent(
         llm=planner,
