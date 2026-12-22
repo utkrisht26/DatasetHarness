@@ -10,8 +10,9 @@ The :class:`Generator` port has two implementations, mirroring the discovery lay
   network-free: it emits genuinely verifier-passing Tier-1 pairs and grounding-based
   Tier-2 answers so the whole pipeline runs and is tested without a model or API key.
 
-:func:`build_generator` picks the live path when the job configures a model and the
-``agents`` extra is importable, and falls back to the heuristic otherwise.
+:func:`build_generator` picks the live path whenever the job configures a model. A
+configured model that cannot be built raises: replacing it with template text would ship
+filler under the job's name. The heuristic runs only when no model is configured.
 """
 
 from __future__ import annotations
@@ -24,7 +25,8 @@ from typing import Protocol, runtime_checkable
 
 from adh.contract import JobSpec, VerifiabilityTier, is_media_modality
 from adh.corpus import CorpusStore
-from adh.llm import UsageTracker
+from adh.llm import ModelUnavailableError, UsageTracker, as_unavailable
+from adh.llm.structured import TRUNCATION_REASONS, finish_reason, message_text, schema_kwargs
 from adh.provenance import approx_token_count, sha256_prefixed
 
 from .models import Candidate, SeedPoint, make_candidate_id
@@ -179,7 +181,6 @@ _CORRECTION = GENERATION_JSON_CORRECTION
 _TRUNCATION_HEADROOM = 8
 _DEFAULT_MAX_TOKENS = 1024
 _MAX_RETRY_TOKENS = 32_768
-_TRUNCATION_REASONS = frozenset({"length", "max_tokens"})  # OpenAI / Anthropic
 
 
 @dataclass
@@ -193,8 +194,8 @@ class LlmGenerator:
     def __post_init__(self) -> None:
         from adh.llm import build_chat_model
 
-        # Built eagerly so build_generator's fallback trips here (missing extra/key)
-        # rather than mid-run; per-call params are applied at invoke time.
+        # Built eagerly so a missing extra or key stops the build before any run starts;
+        # per-call params are applied at invoke time.
         self._model = build_chat_model(self.model_id)
 
     def generate(
@@ -205,19 +206,22 @@ class LlmGenerator:
         grounding = _grounding_text(seed, store)[: self.max_grounding_chars]
         sys = generation_system_prompt()
         human = render_generation_prompt(seed, spec, grounding=grounding)
-        gen_params = _invoke_params(spec.generation_params)
+        gen_params = {
+            **_invoke_params(spec.generation_params),
+            **schema_kwargs(self._model, _reply_schema(spec, may_skip=bool(grounding.strip()))),
+        }
         response = self._model.invoke(
             [SystemMessage(content=sys), HumanMessage(content=human)], **gen_params
         )
         delta = self.usage.add_message(response) if self.usage is not None else None
-        text = _text(response)
+        text = message_text(response)
         payload = _parse_payload(text)
         if payload is None:
             # One bounded retry. A reply cut off by the token limit gets more headroom;
             # otherwise a corrective re-ask, since providers intermittently wrap or drop
             # the JSON despite the system prompt (b6b176e6 lost ~a third of its calls
             # this way). Still unparseable -> return empty and let routing escalate.
-            if _finish_reason(response) in _TRUNCATION_REASONS:
+            if finish_reason(response) in TRUNCATION_REASONS:
                 payload, delta_re = self._retry_truncated(
                     sys=sys, human=human, gen_params=gen_params, seed_id=seed.seed_id
                 )
@@ -295,7 +299,7 @@ class LlmGenerator:
             **{**gen_params, "max_tokens": raised},
         )
         delta = self.usage.add_message(response) if self.usage is not None else None
-        return _parse_payload(_text(response)), delta
+        return _parse_payload(message_text(response)), delta
 
     def _reask(self, *, sys: str, human: str, prior: str, gen_params: dict):
         """Re-ask once with the rejected reply in context; returns (payload, delta)."""
@@ -311,28 +315,31 @@ class LlmGenerator:
             **gen_params,
         )
         delta = self.usage.add_message(response) if self.usage is not None else None
-        return _parse_payload(_text(response)), delta
+        return _parse_payload(message_text(response)), delta
 
 
-def _finish_reason(response) -> str | None:
-    """The provider's stop reason from LangChain response metadata, if reported."""
-    metadata = getattr(response, "response_metadata", None) or {}
-    return metadata.get("finish_reason") or metadata.get("stop_reason")
+def _reply_schema(spec: JobSpec, *, may_skip: bool) -> dict:
+    """JSON schema of the reply the prompt asks for (see the GENERATION_SHAPE_* prompts)."""
+    fields = ["input", "output"]
+    if spec.verifiability_tier == VerifiabilityTier.HARD:
+        fields.append("tests" if spec.modality == "code" else "reference")
+    record = _object_of_strings(fields)
+    return {"anyOf": [record, _object_of_strings(["skip"])]} if may_skip else record
+
+
+def _object_of_strings(fields: list[str]) -> dict:
+    return {
+        "type": "object",
+        "properties": {name: {"type": "string"} for name in fields},
+        "required": fields,
+        "additionalProperties": False,
+    }
 
 
 def _invoke_params(generation_params: dict) -> dict:
     """Pass through the model params the contract's generation_params carries."""
     allowed = ("temperature", "top_p", "max_tokens", "seed")
     return {k: generation_params[k] for k in allowed if k in generation_params}
-
-
-def _text(response) -> str:
-    content = getattr(response, "content", response)
-    if isinstance(content, list):  # some providers return content blocks
-        return "".join(
-            part.get("text", "") if isinstance(part, dict) else str(part) for part in content
-        )
-    return str(content)
 
 
 def _parse_payload(text: str) -> dict | None:
@@ -358,39 +365,39 @@ def _opt_str(value) -> str | None:
 
 
 def build_generator(spec: JobSpec, *, usage: UsageTracker | None = None) -> Generator:
-    """Live routed ladder when models are configured and importable; else heuristic.
+    """The generator a job's configuration asks for.
 
     Model selection is configuration, not code (Engine-A parity): the
     ``ADH_GENERATOR_MODELS`` deployment override wins when set, else the spec's
     ``generator_models`` ladder applies. The resolved list becomes a cheap->frontier
-    :class:`~adh.generation.routing.RoutedGenerator`; the first tier is probed
-    eagerly so the deterministic fallback still trips before any run starts.
+    :class:`~adh.generation.routing.RoutedGenerator`; the first tier is built eagerly so
+    a bad configuration raises :class:`~adh.llm.ModelUnavailableError` before any run
+    starts.
 
-    Media jobs (any acquired-not-synthesized modality) bypass the model ladder
-    entirely: their payload is acquired, not synthesized, so a deterministic
-    packager produces the candidates.
+    Media jobs acquire their payload and write only its caption, so their ladder is made
+    of vision models looking at the asset. With no model configured, media jobs package
+    the source's own title and tags, and text jobs use :class:`HeuristicGenerator`.
     """
-    if is_media_modality(spec.modality):
-        logger.info(
-            "%s modality: using deterministic MediaPackager (no LLM calls)",
-            spec.modality,
-        )
-        from .media_packager import MediaPackager
+    from .routing import RoutedGenerator, routed_captioners, routed_from_models
 
-        return MediaPackager()
-
-    from .routing import RoutedGenerator, routed_from_models
-
+    media = is_media_modality(spec.modality)
     models = _configured_generator_models(spec)
     if not models:
-        return HeuristicGenerator()
+        if not media:
+            return HeuristicGenerator()
+        from .media_packager import MediaPackager
+
+        logger.info("%s job without generator_models: captions are source metadata", spec.modality)
+        return MediaPackager()
+    tiers = (routed_captioners if media else routed_from_models)(models, usage=usage)
+    generator = RoutedGenerator(tiers=tiers)
     try:
-        tiers = routed_from_models(models, usage=usage)
-        tiers[0]()  # probe: missing extra / bad id fails here, not mid-run
-    except Exception as exc:  # noqa: BLE001 - no extra / no key -> deterministic fallback
-        logger.warning("LlmGenerator unavailable (%s); using HeuristicGenerator", exc)
-        return HeuristicGenerator()
-    return RoutedGenerator(tiers=tiers)
+        generator.warm_up()
+    except Exception as exc:  # noqa: BLE001 - reported as one actionable error
+        raise as_unavailable(exc, models[0]) or ModelUnavailableError(
+            f"cannot use generator model {models[0]!r}: {exc}", model_id=models[0]
+        ) from exc
+    return generator
 
 
 def _configured_generator_models(spec: JobSpec) -> list[str]:

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
 DISCOVERY_MODEL_ENV = "ADH_DISCOVERY_MODEL"
 LLM_BASE_URL_ENV = "ADH_LLM_BASE_URL"
@@ -27,9 +27,13 @@ SERVICE_API_KEY_ENV = "ADH_API_KEY"
 CORS_ORIGINS_ENV = "ADH_CORS_ORIGINS"
 LOG_LEVEL_ENV = "ADH_LOG_LEVEL"
 PII_ENTITIES_ENV = "ADH_PII_ENTITIES"
+OLLAMA_NUM_CTX_ENV = "ADH_OLLAMA_NUM_CTX"
 
 DEFAULT_DISCOVERY_MODEL = "openai:gpt-4o-mini"
 DEFAULT_LOG_LEVEL = "INFO"
+# Context window requested from a local Ollama model. Its own default (~4096) silently
+# drops the start of a longer prompt.
+DEFAULT_OLLAMA_NUM_CTX = 8192
 VALID_LOG_LEVELS = frozenset({"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"})
 
 
@@ -65,6 +69,7 @@ class Settings(BaseModel):
     cors_origins: tuple[str, ...] = ()
     log_level: str = DEFAULT_LOG_LEVEL
     pii_entities: tuple[str, ...] = ()
+    ollama_num_ctx: int = Field(default=DEFAULT_OLLAMA_NUM_CTX, ge=2048)
 
     @field_validator("pii_entities")
     @classmethod
@@ -132,6 +137,7 @@ class Settings(BaseModel):
             cors_origins=_csv(source.get(CORS_ORIGINS_ENV)),
             log_level=_optional(source.get(LOG_LEVEL_ENV)) or DEFAULT_LOG_LEVEL,
             pii_entities=_csv(source.get(PII_ENTITIES_ENV)),
+            ollama_num_ctx=_optional(source.get(OLLAMA_NUM_CTX_ENV)) or DEFAULT_OLLAMA_NUM_CTX,
         )
 
     @staticmethod

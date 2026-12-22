@@ -28,10 +28,10 @@ from __future__ import annotations
 import logging
 import random
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Protocol, runtime_checkable
 
-from adh.contract import JobSpec, SourceChannel
+from adh.contract import JobSpec, SourceChannel, is_media_modality
 from adh.corpus import CorpusChunk, SynthesisHandoff
 from adh.discovery.models import Aspect
 
@@ -257,6 +257,35 @@ class PersonaHubStrategy:
         return seeds
 
 
+@dataclass(frozen=True)
+class OneRecordStrategy:
+    """Media expansion: one staged asset, one record.
+
+    Personas and difficulties vary what is *asked*; a picture has one description, so
+    crossing it with twelve of them would caption the same picture twelve times.
+    """
+
+    def expand(self, ctx: UnitContext) -> list[SeedPoint]:
+        return [
+            SeedPoint(
+                seed_id=f"{ctx.unit_prefix}:asset",
+                job_id=ctx.job_id,
+                aspect_id=ctx.aspect_id,
+                topic=ctx.topic,
+                keywords=ctx.keywords,
+                persona="",
+                difficulty="basic",
+                source_channel=ctx.source_channel,
+                grounding_uri=ctx.grounding_uri,
+                grounding_preview=ctx.grounding_preview,
+                source_url=ctx.source_url,
+                source_license=ctx.source_license,
+                source_sha256=ctx.source_sha256,
+                derived_from=ctx.derived_from,
+            )
+        ]
+
+
 def resolve_strategy(
     name: str | None,
     *,
@@ -305,7 +334,12 @@ class SeedEngine:
         n_seeds: int,
         spec: JobSpec | None = None,
     ) -> list[SeedPoint]:
-        """Return up to ``n_seeds`` seed points, balanced round-robin across aspects."""
+        """Return up to ``n_seeds`` seed points, balanced round-robin across aspects.
+
+        Text jobs reuse the grid when it is smaller than ``n_seeds``: with the questions
+        already written passed as ``avoid``, a second pass over a topic gives a different
+        record. Media jobs get exactly one seed per acquired asset.
+        """
         if n_seeds <= 0:
             return []
         seed_value = self.seed
@@ -315,8 +349,13 @@ class SeedEngine:
             seed_value = self.seed if raw_seed is None else int(raw_seed)
             if strategy_name is None:
                 strategy_name = spec.diversity_strategy
-        strategy = resolve_strategy(
-            strategy_name, personas=self.personas, difficulties=self.difficulties
+        media = spec is not None and is_media_modality(spec.modality)
+        strategy: DiversityStrategy = (
+            OneRecordStrategy()
+            if media
+            else resolve_strategy(
+                strategy_name, personas=self.personas, difficulties=self.difficulties
+            )
         )
 
         by_aspect = {a.aspect_id: a for a in aspects}
@@ -339,6 +378,8 @@ class SeedEngine:
                 rng=random.Random(f"{seed_value}:{ch.aspect_id}:{_next_ordinal(ch.aspect_id)}"),
             )
             units.setdefault(ch.aspect_id, []).extend(strategy.expand(ctx))
+        if media:  # an aspect with no asset has nothing to caption
+            handoffs, aspects = [], ()
         for h in handoffs:
             ctx = self._ctx_for_handoff(
                 job_id,
@@ -361,15 +402,19 @@ class SeedEngine:
             random.Random(f"{seed_value}:{aid}").shuffle(units[aid])
 
         out: list[SeedPoint] = []
-        idx = {aid: 0 for aid in order}
-        while len(out) < n_seeds and any(idx[aid] < len(units[aid]) for aid in order):
+        longest = max((len(units[aid]) for aid in order), default=0)
+        passes = longest if media else n_seeds  # n_seeds passes always suffice
+        for i in range(passes):
             for aid in order:  # round-robin one unit per aspect per pass
                 if len(out) >= n_seeds:
-                    break
+                    return out
                 pool = units[aid]
-                if idx[aid] < len(pool):
-                    out.append(pool[idx[aid]])
-                    idx[aid] += 1
+                if i < len(pool):
+                    out.append(pool[i])
+                elif not media and i >= longest and pool:
+                    again, index = divmod(i, len(pool))
+                    seed_point = pool[index]
+                    out.append(replace(seed_point, seed_id=f"{seed_point.seed_id}:again{again}"))
         return out
 
     # ------------------------------------------------------------------ unit contexts

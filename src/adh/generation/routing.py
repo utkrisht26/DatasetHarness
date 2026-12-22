@@ -10,6 +10,11 @@ escalate to the frontier tier — where "hard" is decided twice:
    for transient provider faults) or returns no parseable candidates hands the seed
    to the next tier up.
 
+A tier that is *down* (unreachable, bad key, unknown model) is different from one that
+answers badly. When no tier produced a record and any of them was down, the seed was never
+really tried, so :class:`~adh.llm.ModelUnavailableError` is raised instead of returning
+nothing: the caller must keep the seed for later, not write it off.
+
 Every dispatch is observable: :attr:`RoutedGenerator.calls` counts seeds per tier,
 :attr:`~RoutedGenerator.escalations` counts reactive upgrades and
 :attr:`~RoutedGenerator.exhausted` counts seeds no tier could serve (the signal to
@@ -26,6 +31,8 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Callable
+
+from adh.llm import ModelUnavailableError, Outage, as_unavailable
 
 from .generator import Generator, LlmGenerator, SeedSkipped
 
@@ -50,6 +57,7 @@ class RoutedGenerator:
     tiers: tuple[Callable[[], Generator], ...]
     _built: dict[int, Generator] = field(default_factory=dict, init=False)
     _calls: defaultdict[str, int] = field(default_factory=lambda: defaultdict(int), init=False)
+    _outage: ModelUnavailableError | None = field(default=None, init=False)
     escalations: int = field(default=0, init=False)
     exhausted: int = field(default=0, init=False)
 
@@ -58,7 +66,12 @@ class RoutedGenerator:
         """Seeds dispatched per tier label (``tier0``, ``tier1``, …)."""
         return dict(self._calls)
 
+    def warm_up(self) -> None:
+        """Build the first tier now, so a bad configuration fails before a run starts."""
+        self._tier(0)
+
     def generate(self, seed, *, spec, store=None) -> list:
+        self._outage = None
         start = len(self.tiers) - 1 if seed.difficulty in _FRONTIER_DIFFICULTIES else 0
         for index in range(start, len(self.tiers)):
             self._calls[f"tier{index}"] += 1
@@ -67,23 +80,26 @@ class RoutedGenerator:
                 return candidates
             if candidates is None:
                 logger.warning(
-                    "generation tier%d exhausted %d attempt(s) for seed %s",
+                    "generation tier%d could not serve seed %s",
                     index,
-                    _TIER_ATTEMPTS,
                     seed.seed_id,
                 )
             else:
                 logger.info("generation tier%d returned nothing for seed %s", index, seed.seed_id)
             if index + 1 < len(self.tiers):
                 self.escalations += 1
+        if self._outage is not None:
+            raise self._outage
         self.exhausted += 1
         return []
 
     def _dispatch(self, index: int, seed, *, spec, store) -> list | None:
         """One tier's dispatch with bounded retries; ``None`` = every attempt raised."""
-        generator = self._tier(index)
+        model_id = ""
         for attempt in range(_TIER_ATTEMPTS):
             try:
+                generator = self._tier(index)
+                model_id = getattr(generator, "model_id", "")
                 return generator.generate(seed, spec=spec, store=store)
             except SeedSkipped:
                 raise  # a verdict on the grounding: every tier would see the same junk
@@ -96,6 +112,11 @@ class RoutedGenerator:
                     seed.seed_id,
                     exc,
                 )
+                outage = as_unavailable(exc, model_id or f"tier{index} model")
+                if outage is not None:
+                    self._outage = outage
+                    if outage.kind is Outage.PERMANENT:
+                        break
                 if attempt < _TIER_ATTEMPTS - 1 and _RETRY_BACKOFF_SECONDS:
                     delay = _RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)]
                     _sleep(delay)
@@ -112,3 +133,12 @@ class RoutedGenerator:
 def routed_from_models(model_ids, usage=None) -> tuple[Callable[[], LlmGenerator], ...]:
     """Lazy per-model constructors so an unused frontier tier never builds."""
     return tuple(lambda mid=mid, u=usage: LlmGenerator(model_id=mid, usage=u) for mid in model_ids)
+
+
+def routed_captioners(model_ids, usage=None) -> tuple[Callable[[], Generator], ...]:
+    """The same ladder for media jobs: vision models that caption the asset itself."""
+    from .captioner import VisionCaptioner
+
+    return tuple(
+        lambda mid=mid, u=usage: VisionCaptioner(model_id=mid, usage=u) for mid in model_ids
+    )

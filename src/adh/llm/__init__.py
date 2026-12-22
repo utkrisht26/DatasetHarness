@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from .errors import ModelUnavailableError, Outage, as_unavailable, classify_outage
 from .models import (
     DEFAULT_CHAT_MODEL,
     GENERATOR_MODELS_ENV,
@@ -15,6 +16,7 @@ from .provider import (
     HeuristicLLMProvider,
     LLMProvider,
 )
+from .structured import BadReplyError, ask_structured
 from .usage import TokenUsage, UsageTracker
 
 __all__ = [
@@ -29,4 +31,10 @@ __all__ = [
     "env_model_list",
     "TokenUsage",
     "UsageTracker",
+    "BadReplyError",
+    "ModelUnavailableError",
+    "Outage",
+    "as_unavailable",
+    "ask_structured",
+    "classify_outage",
 ]

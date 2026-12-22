@@ -5,6 +5,7 @@ One module per job, each constant documented with its placeholders and caller:
 * :mod:`.discovery`  — source-discovery deep agent, web-scout subagent, mid-run nudges
 * :mod:`.relevance`  — crawl-time page relevance judge
 * :mod:`.generation` — record generator (system, per-seed prompt, JSON correction)
+* :mod:`.caption`    — vision captions: writing them and checking them against the asset
 * :mod:`.judge`      — LLM-jury system rules, rubric handling and scoring prompt
 
 Templates are plain ``str.format`` strings (or small render functions where the prompt
@@ -18,6 +19,14 @@ via ``judge_config.rubric_ref``.
 
 from __future__ import annotations
 
+from .caption import (
+    CAPTION_CHECK,
+    CAPTION_DIMENSIONS,
+    CAPTION_INSTRUCTION,
+    CAPTION_WRITE,
+    render_caption_check,
+    render_caption_prompt,
+)
 from .discovery import (
     DISCOVERY_AGENT_SYSTEM,
     DISCOVERY_AGENT_TASK,
@@ -30,6 +39,7 @@ from .discovery import (
     DISCOVERY_WEB_SCOUT_DESCRIPTION,
 )
 from .generation import (
+    GENERATION_AVOID,
     GENERATION_GROUNDING_BUDGET,
     GENERATION_GROUNDING_RULES,
     GENERATION_JSON_CORRECTION,
@@ -56,6 +66,10 @@ from .judge import (
 from .relevance import RELEVANCE_JUDGE
 
 __all__ = [
+    "CAPTION_CHECK",
+    "CAPTION_DIMENSIONS",
+    "CAPTION_INSTRUCTION",
+    "CAPTION_WRITE",
     "DISCOVERY_AGENT_SYSTEM",
     "DISCOVERY_AGENT_TASK",
     "DISCOVERY_BUDGET_STATUS",
@@ -65,6 +79,7 @@ __all__ = [
     "DISCOVERY_REVIEW_HINT",
     "DISCOVERY_WEB_SCOUT",
     "DISCOVERY_WEB_SCOUT_DESCRIPTION",
+    "GENERATION_AVOID",
     "GENERATION_GROUNDING_BUDGET",
     "GENERATION_GROUNDING_RULES",
     "GENERATION_JSON_CORRECTION",
@@ -82,6 +97,8 @@ __all__ = [
     "RELEVANCE_JUDGE",
     "generation_shape_instructions",
     "generation_system_prompt",
+    "render_caption_check",
+    "render_caption_prompt",
     "render_generation_prompt",
     "render_judge_prompt",
     "render_judge_system",

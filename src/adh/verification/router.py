@@ -21,13 +21,20 @@ import logging
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from adh.contract import JobSpec, VerifiabilityTier
+from adh.contract import JobSpec, JobSpecError, VerifiabilityTier, is_media_modality
 from adh.generation import Candidate
 from adh.verifiers import run_verifier
 
-from adh.llm.prompts import rubric_dimensions
+from adh.llm.prompts import CAPTION_DIMENSIONS, rubric_dimensions
+from adh.llm.vision import UnreadableMediaError
 
-from .jury import DEFAULT_DIMENSIONS, DEFAULT_RUBRIC, HeuristicJudge, JudgePanel
+from .jury import (
+    DEFAULT_DIMENSIONS,
+    DEFAULT_RUBRIC,
+    HeuristicJudge,
+    JudgePanel,
+    accepts_argument,
+)
 from .models import STAGE_JURY, STAGE_QUALITY, STAGE_VERIFIER, Verdict
 from .quality import QualityFilter
 
@@ -42,6 +49,7 @@ class VerificationRouter:
     verifier_hook: dict | None = None  # x-verifier from the record schema (Tier 1/3)
     judge: JudgePanel | None = None
     quality: QualityFilter = field(default_factory=QualityFilter)
+    base_dir: Path | None = None  # what a relative ``judge_config.rubric_ref`` starts from
     dimensions: tuple[str, ...] = DEFAULT_DIMENSIONS
     rubric: str = ""
     _gate_degraded: bool = field(default=False, init=False)
@@ -52,8 +60,11 @@ class VerificationRouter:
             self.rubric = self._load_rubric() or DEFAULT_RUBRIC
         # Ask the judges for the dimensions the rubric defines, so every requested
         # score has a definition. Explicitly passed dimensions win.
-        if self.dimensions == DEFAULT_DIMENSIONS and (defined := rubric_dimensions(self.rubric)):
-            self.dimensions = defined
+        if self.dimensions == DEFAULT_DIMENSIONS:
+            if defined := rubric_dimensions(self.rubric):
+                self.dimensions = defined
+            elif is_media_modality(self.spec.modality):
+                self.dimensions = CAPTION_DIMENSIONS
 
     def verify(self, candidate: Candidate) -> Verdict:
         # 0. structural sanity — an empty input is never a valid record
@@ -90,6 +101,16 @@ class VerificationRouter:
             return self._jury(candidate, verifier_result=gate.verifier_result)
         return self._jury(candidate)
 
+    def check_asset(self, asset: Candidate) -> Verdict | None:
+        """The deterministic gate on its own, or ``None`` when the job has no gate.
+
+        A media asset is fixed before its caption exists, so a corrupt or undersized file
+        can be rejected before any model spends time describing it.
+        """
+        if not self.verifier_hook or asset.media is None:
+            return None
+        return self._gate(asset)
+
     # ------------------------------------------------------------------ stages
     def _gate(self, candidate: Candidate) -> Verdict:
         if not self.verifier_hook:
@@ -112,19 +133,27 @@ class VerificationRouter:
         vibes; the default-``None`` protocol keeps reference-free calls compatible.
         """
         min_score = self.spec.judge_config.min_score if self.spec.judge_config else 3.5
-        panel = self.judge.evaluate(
-            input=candidate.input,
-            output=candidate.output,
-            rubric=self.rubric,
-            dimensions=self.dimensions,
-            reference=candidate.reference,
-        )
-        kept = bool(panel.models) and panel.overall >= min_score
-        reason = (
-            f"jury overall {panel.overall} vs min {min_score}"
-            if panel.models
-            else "jury abstained (no judge produced a score)"
-        )
+        extras = {}
+        if candidate.media is not None and accepts_argument(self.judge.evaluate, "media_path"):
+            extras["media_path"] = candidate.staged_path  # judge the caption by the picture
+        try:
+            panel = self.judge.evaluate(
+                input=candidate.input,
+                output=candidate.output,
+                rubric=self.rubric,
+                dimensions=self.dimensions,
+                reference=candidate.reference,
+                **extras,
+            )
+        except UnreadableMediaError as exc:
+            return Verdict(False, STAGE_VERIFIER, str(exc), verifier_result=verifier_result)
+        kept = bool(panel.models) and panel.overall >= min_score and not panel.objections
+        if not panel.models:
+            reason = "jury abstained (no judge produced a score)"
+        elif panel.objections:
+            reason = "; ".join(panel.objections)
+        else:
+            reason = f"jury overall {panel.overall} vs min {min_score}"
         return Verdict(
             kept=kept,
             stage=STAGE_JURY,
@@ -135,14 +164,19 @@ class VerificationRouter:
         )
 
     def _load_rubric(self) -> str:
+        """The rubric file's text. A missing file raises: grading by other criteria than
+        the ones the spec names would go unnoticed."""
         cfg = self.spec.judge_config
         ref = getattr(cfg, "rubric_ref", None) if cfg else None
         if not ref:
             return ""
+        path = Path(ref)
+        if not path.is_absolute() and self.base_dir is not None:
+            path = self.base_dir / path
         try:
-            return Path(ref).read_text(encoding="utf-8")
-        except OSError:
-            return ""
+            return path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise JobSpecError(f"judge_config.rubric_ref cannot be read: {path} ({exc})") from exc
 
 
 def build_router(

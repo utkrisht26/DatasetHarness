@@ -28,9 +28,9 @@ web = ["crawl4ai>=0.9", "rank_bm25>=0.2"]
 search = ["tavily-python>=0.5"]
 # `datasets` channel — existing-dataset discovery + reuse (Phase 1.6)
 datasets = ["huggingface_hub>=0.36"]
-# MEDIA channel — live Pexels stock-video search + streaming download (video jobs).
-# Without it (or without PEXELS_API_KEY) video specs degrade to a loud coverage gap.
-media = ["httpx>=0.27"]
+# MEDIA channel — live media search + streaming download, plus what the vision models
+# need to look at an asset: Pillow downscales images, PyAV samples video frames.
+media = ["httpx>=0.27", "pillow>=10", "av>=12"]
 # MEDIA channel — player-embedded video via yt-dlp. Extractors rot fast, so pin
 # a moving floor. The DEFAULT yt-dlp DRM refusal IS our Netflix boundary; the
 # bypass flags (allow_unplayable_formats / ignore_no_formats_error) are never set.
@@ -44,6 +44,7 @@ agents = [
     "langchain-mcp-adapters>=0.1",
     "langchain-anthropic>=0.3",
     "langchain-openai>=0.2",
+    "langchain-ollama>=0.3",  # local models (`ollama:<model>` ids) — no API key needed
 ]
 # Engine B deterministic Tier-1 verifiers (Phase 2.3 step 5). `sympy` backs the
 # symbolic-math oracle; the code + schema verifiers use only the stdlib.

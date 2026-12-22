@@ -1,18 +1,18 @@
 """Deterministic media packager (media modalities) — staged assets → candidates.
 
-For media jobs there is nothing to synthesize: each Engine A MEDIA chunk already
-IS the payload (a licensed, staged asset plus its acquisition metadata). The
-packager turns one staged asset into one :class:`Candidate`:
+For media jobs the payload is acquired, not synthesized: each Engine A MEDIA chunk is a
+licensed, staged asset plus its acquisition metadata. :func:`package_asset` turns one
+into a :class:`Candidate`:
 
 * ``input``  = scene descriptor carrying the asset identity (prompt slot),
-* ``output`` = caption cleaned from the source metadata (title/tags) — v1;
-  vision-model captioning upgrades this seam later without changing the
-  pipeline shape,
+* ``output`` = caption cleaned from the source metadata (title/tags),
 * ``media`` / ``staged_path`` = the :class:`MediaRef` + local absolute path that
   verification (deterministic media probe) and delivery layouts consume.
 
-No LLM calls are made: integrity is enforced by the record schema's x-verifier
-hook and caption quality by the jury, like every other modality.
+:class:`MediaPackager` ships that as is, with no model calls; it is what a job gets when
+it sets ``generator_models: []``. Titles are often useless as captions ("IMG_2041"), so
+jobs with a model use :class:`~adh.generation.captioner.VisionCaptioner`, which keeps the
+packaged asset and replaces the caption.
 """
 
 from __future__ import annotations
@@ -51,64 +51,73 @@ class MediaPackager:
     def generate(
         self, seed: SeedPoint, *, spec: JobSpec, store: CorpusStore | None = None
     ) -> list[Candidate]:
-        clip = Path(seed.grounding_uri) if seed.grounding_uri else None
-        if clip is None or not clip.is_file():
+        candidate = package_asset(seed, spec=spec)
+        if candidate is None:
+            return []
+        if not candidate.output:
             logger.warning(
-                "media packager: staged clip missing for seed %s (%s) — skipping",
-                seed.seed_id,
-                clip,
+                "media packager: no caption metadata for %s — skipping", candidate.media.path
             )
             return []
-        try:
-            meta = json.loads(clip.with_name(clip.name + ".meta.json").read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            logger.warning("media packager: unreadable sidecar for %s (%s)", clip.name, exc)
-            meta = {}
+        return [candidate]
 
-        # The content-addressed filename IS the asset identity; the sidecar is
-        # acquisition-time metadata captured by the channel.
-        sha = clip.stem if len(clip.stem) == 64 else (seed.source_sha256 or "")
-        stat = clip.stat()
-        media = MediaRef(
-            role=str(meta.get("media_type") or _ROLE_BY_SUFFIX.get(clip.suffix.lower(), "video")),
-            path=f"media/{sha}{clip.suffix.lower()}",
-            sha256=sha,
-            bytes=stat.st_size,
-            duration_s=_opt_float(meta.get("duration_s")),
-            width=_opt_int(meta.get("width")),
-            height=_opt_int(meta.get("height")),
-            format=str(meta.get("format") or clip.suffix.lstrip(".").lower() or "bin"),
-            attribution=meta.get("attribution"),
+
+def package_asset(seed: SeedPoint, *, spec: JobSpec) -> Candidate | None:
+    """The seed's staged asset as a candidate, or ``None`` when its file is gone.
+
+    ``output`` is the source's own caption and is empty when the source has none.
+    """
+    clip = Path(seed.grounding_uri) if seed.grounding_uri else None
+    if clip is None or not clip.is_file():
+        logger.warning(
+            "media packager: staged clip missing for seed %s (%s) — skipping",
+            seed.seed_id,
+            clip,
         )
-        caption = _caption_from(meta)
-        if not caption:
-            logger.warning("media packager: no caption metadata for %s — skipping", clip.name)
-            return []
-        input_text = f"{seed.topic}: asset {sha[:8]}" if seed.topic else f"asset {sha[:8]}"
+        return None
+    try:
+        meta = json.loads(clip.with_name(clip.name + ".meta.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("media packager: unreadable sidecar for %s (%s)", clip.name, exc)
+        meta = {}
 
-        return [
-            Candidate(
-                candidate_id=make_candidate_id(seed.job_id, seed.aspect_id, input_text, caption),
-                job_id=seed.job_id,
-                aspect_id=seed.aspect_id,
-                verifiability_tier=spec.verifiability_tier,
-                input=input_text,
-                output=caption,
-                source_channel=seed.source_channel,
-                source_url=meta.get("url") or seed.source_url,
-                source_license=meta.get("license") or seed.source_license,
-                source_sha256=sha or None,
-                derived_from=seed.derived_from,
-                model_id=self.model_id,
-                prompt_hash=sha256_prefixed(caption),
-                generation_params=dict(spec.generation_params),
-                pipeline_step="media-packaging",
-                language=spec.languages[0] if spec.languages else "en",
-                task_category=spec.task_categories[0] if spec.task_categories else None,
-                media=media,
-                staged_path=str(clip.resolve()),
-            )
-        ]
+    # The content-addressed filename IS the asset identity; the sidecar is
+    # acquisition-time metadata captured by the channel.
+    sha = clip.stem if len(clip.stem) == 64 else (seed.source_sha256 or "")
+    media = MediaRef(
+        role=str(meta.get("media_type") or _ROLE_BY_SUFFIX.get(clip.suffix.lower(), "video")),
+        path=f"media/{sha}{clip.suffix.lower()}",
+        sha256=sha,
+        bytes=clip.stat().st_size,
+        duration_s=_opt_float(meta.get("duration_s")),
+        width=_opt_int(meta.get("width")),
+        height=_opt_int(meta.get("height")),
+        format=str(meta.get("format") or clip.suffix.lstrip(".").lower() or "bin"),
+        attribution=meta.get("attribution"),
+    )
+    caption = _caption_from(meta)
+    input_text = f"{seed.topic}: asset {sha[:8]}" if seed.topic else f"asset {sha[:8]}"
+    return Candidate(
+        candidate_id=make_candidate_id(seed.job_id, seed.aspect_id, input_text, caption),
+        job_id=seed.job_id,
+        aspect_id=seed.aspect_id,
+        verifiability_tier=spec.verifiability_tier,
+        input=input_text,
+        output=caption,
+        source_channel=seed.source_channel,
+        source_url=meta.get("url") or seed.source_url,
+        source_license=meta.get("license") or seed.source_license,
+        source_sha256=sha or None,
+        derived_from=seed.derived_from,
+        model_id=MediaPackager.model_id,
+        prompt_hash=sha256_prefixed(caption),
+        generation_params=dict(spec.generation_params),
+        pipeline_step="media-packaging",
+        language=spec.languages[0] if spec.languages else "en",
+        task_category=spec.task_categories[0] if spec.task_categories else None,
+        media=media,
+        staged_path=str(clip.resolve()),
+    )
 
 
 def _caption_from(meta: dict) -> str:

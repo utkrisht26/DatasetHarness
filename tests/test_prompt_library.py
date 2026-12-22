@@ -89,21 +89,22 @@ def test_repo_rubric_dimensions_are_what_the_router_requests(tmp_path):
 
 
 def test_parse_scores_strips_thinking_and_tolerates_braces_in_reasoning():
-    from adh.verification.jury import _parse_scores
+    from adh.verification.jury import _parse_reply
 
     reply = (
         "<think>maybe {a: 1}? the dict {} is empty</think>\n"
         '{"reasoning": "uses {braces} in text", "a": 4, "b": 9}\ntrailing {junk}'
     )
-    assert _parse_scores(reply, ("a", "b")) == {"a": 4.0, "b": 5.0}
+    scores, _ = _parse_reply(reply, ("a", "b"))
+    assert scores == {"a": 4.0, "b": 5.0}
 
 
 def test_parse_scores_missing_dimension_is_a_failed_vote():
-    from adh.verification.jury import _parse_scores
+    from adh.verification.jury import _parse_reply
 
-    assert _parse_scores('{"a": 5}', ("a", "b")) is None
-    assert _parse_scores('{"a": 5, "b": "high"}', ("a", "b")) is None
-    assert _parse_scores("no json here", ("a",)) is None
+    assert _parse_reply('{"a": 5}', ("a", "b")) is None
+    assert _parse_reply('{"a": 5, "b": "high"}', ("a", "b")) is None
+    assert _parse_reply("no json here", ("a",)) is None
 
 
 def test_live_panel_sends_base_rules_and_logs_dropouts(monkeypatch, caplog):

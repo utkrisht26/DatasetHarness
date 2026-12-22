@@ -55,6 +55,12 @@ GENERATION_SHAPE_GRADED = (
     'Return JSON {"input": <a question or instruction>, "output": <the ideal answer>}.'
 )
 
+# Listed when the run already has records on this topic. Placeholder: {inputs}.
+GENERATION_AVOID = (
+    "The dataset already contains these; write about a clearly different point, not a "
+    "rewording:\n{inputs}"
+)
+
 # Follow-up turn sent once when the first reply did not parse as JSON.
 GENERATION_JSON_CORRECTION = (
     "Your previous reply was not valid JSON. Respond again with ONLY the JSON "
@@ -88,6 +94,12 @@ def render_generation_prompt(seed: SeedPoint, spec: JobSpec, *, grounding: str =
         f"Task categories: {', '.join(spec.task_categories)}.",
         f"Language: {spec.languages[0] if spec.languages else 'en'}.",
     ]
+    if seed.directive:
+        lines.append(f"Angle: {seed.directive}")
+    if seed.avoid:
+        lines.append(
+            "\n" + GENERATION_AVOID.format(inputs="\n".join(f"- {text}" for text in seed.avoid))
+        )
     if grounding.strip():
         lines.append(
             "\nReference material:\n---\n" + grounding[:GENERATION_GROUNDING_BUDGET] + "\n---\n"

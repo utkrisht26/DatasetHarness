@@ -12,6 +12,14 @@ panel returns per-dimension scores; the router thresholds their mean against
 Implementations, same seam as everywhere else: :class:`HeuristicJudge` scores
 deterministically offline; :class:`LlmJuryPanel` runs the real models and meters
 them; :class:`SwapConsistencyPanel` wraps any panel to cancel position bias.
+
+A caption is graded against the asset itself: the judges are shown the picture, and one
+judge that finds a false statement is enough to reject. Averaging would let a lenient
+judge (often the model that wrote the caption) outvote the one that saw the mistake.
+
+A judge that is *down* is not a judge that says no. When an outage leaves the panel
+without a verdict, :class:`~adh.llm.ModelUnavailableError` is raised so the caller keeps
+the record's seed for later instead of recording a rejection.
 """
 
 from __future__ import annotations
@@ -20,11 +28,19 @@ import inspect
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
-from adh.llm import UsageTracker
-from adh.llm.prompts import JUDGE_DEFAULT_RUBRIC, render_judge_prompt, render_judge_system
+from adh.contract import is_media_modality
+from adh.llm import ModelUnavailableError, Outage, UsageTracker, as_unavailable
+from adh.llm.prompts import (
+    JUDGE_DEFAULT_RUBRIC,
+    render_caption_check,
+    render_judge_prompt,
+    render_judge_system,
+)
+from adh.llm.structured import message_text, schema_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +48,20 @@ DEFAULT_DIMENSIONS = ("helpfulness", "correctness", "clarity")
 DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+_MAX_TOKENS = 400
+# A caption judge scoring correctness below this doubts something the caption states.
+CAPTION_CORRECTNESS_FLOOR = 4.0
+_CALL_ATTEMPTS = 3
+_RETRY_BACKOFF_SECONDS = (1.0, 4.0)
+_sleep = time.sleep  # indirection so tests can fast-forward the backoff
 
 
 @dataclass(frozen=True)
 class PanelResult:
     scores: dict[str, float]  # per-dimension mean across the panel
     models: tuple[str, ...]
+    # Reasons to reject whatever the mean says, e.g. a false statement one judge found.
+    objections: tuple[str, ...] = ()
 
     @property
     def overall(self) -> float:
@@ -137,28 +161,36 @@ class LlmJuryPanel:
         dimensions: tuple[str, ...],
         reference: str | None = None,
         response_first: bool = False,
+        media_path: str | None = None,
     ) -> PanelResult:
-        from langchain_core.messages import HumanMessage, SystemMessage
-
-        system = render_judge_system(rubric)
-        prompt = _judge_prompt(
-            input, output, rubric, dimensions, reference=reference, response_first=response_first
-        )
+        if media_path is not None:
+            note_key, messages = "errors", _caption_messages(output, dimensions, media_path)
+        else:
+            note_key, messages = (
+                "reasoning",
+                _text_messages(input, output, rubric, dimensions, reference, response_first),
+            )
         per_dim: dict[str, list[float]] = {d: [] for d in dimensions}
         used: list[str] = []
+        objections: list[str] = []
+        outage: ModelUnavailableError | None = None
         for model_id, model in self._judges.items():
             try:
-                response = model.invoke(
-                    [SystemMessage(content=system), HumanMessage(content=prompt)]
-                )
+                response = self._call(model_id, model, messages, note_key, dimensions)
+            except ModelUnavailableError as exc:
+                if exc.kind is Outage.PERMANENT:
+                    raise  # the panel would silently lose a family for the rest of the run
+                logger.warning("judge %s dropped out of the panel: %s", model_id, exc)
+                outage = exc
+                continue
             except Exception as exc:  # noqa: BLE001 - a flaky judge drops out of the panel
                 logger.warning("judge %s dropped out of the panel: call failed: %s", model_id, exc)
                 continue
             if self.usage is not None:
                 self.usage.add_message(response)
-            text = _text(response)
-            scores = _parse_scores(text, dimensions)
-            if scores is None:
+            text = message_text(response)
+            reply = _parse_reply(text, dimensions)
+            if reply is None:
                 logger.warning(
                     "judge %s dropped out of the panel: reply had no JSON object with all of "
                     "%s; reply head: %.200r",
@@ -167,13 +199,74 @@ class LlmJuryPanel:
                     text[:200],
                 )
                 continue
+            scores, payload = reply
             used.append(model_id)
             for d in dimensions:
                 per_dim[d].append(scores[d])
-        if not used:  # whole panel failed -> abstain low so the record is dropped
+            if media_path is not None and scores.get("correctness", 5.0) < (
+                CAPTION_CORRECTNESS_FLOOR
+            ):
+                objections.append(
+                    f"{model_id} scored correctness {scores['correctness']:g}: "
+                    f"{str(payload.get('errors', '')).strip()[:200] or 'no reason given'}"
+                )
+        if not used:
+            if outage is not None:
+                raise outage
+            # whole panel answered unusably -> abstain low so the record is dropped
             return PanelResult(scores={d: 0.0 for d in dimensions}, models=())
         mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}
-        return PanelResult(scores=mean, models=tuple(used))
+        return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
+
+    @staticmethod
+    def _call(model_id: str, model, messages: list, note_key: str, dimensions: tuple[str, ...]):
+        """One judge call; a passing outage is retried, a lasting one raises."""
+        kwargs = schema_kwargs(model, _verdict_schema(note_key, dimensions))
+        if kwargs:  # local model: also bound the reply
+            kwargs["max_tokens"] = _MAX_TOKENS
+        for attempt in range(_CALL_ATTEMPTS):
+            try:
+                return model.invoke(messages, **kwargs)
+            except Exception as exc:
+                unavailable = as_unavailable(exc, model_id)
+                if unavailable is None:
+                    raise
+                if unavailable.kind is Outage.PERMANENT or attempt == _CALL_ATTEMPTS - 1:
+                    raise unavailable from exc
+                _sleep(_RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)])
+        raise AssertionError("unreachable")  # pragma: no cover
+
+
+def _text_messages(input, output, rubric, dimensions, reference, response_first) -> list:
+    from langchain_core.messages import HumanMessage, SystemMessage
+
+    prompt = _judge_prompt(
+        input, output, rubric, dimensions, reference=reference, response_first=response_first
+    )
+    return [SystemMessage(content=render_judge_system(rubric)), HumanMessage(content=prompt)]
+
+
+def _caption_messages(caption: str, dimensions: tuple[str, ...], media_path: str) -> list:
+    from langchain_core.messages import HumanMessage
+
+    from adh.llm.vision import look_at
+
+    view = look_at(media_path)
+    prompt = render_caption_check(caption, dimensions, medium=view.medium, frames=len(view.parts))
+    return [HumanMessage(content=[*view.parts, {"type": "text", "text": prompt}])]
+
+
+def _verdict_schema(note_key: str, dimensions: tuple[str, ...]) -> dict:
+    """Reply schema: the judge names problems first, then scores with them in view."""
+    return {
+        "type": "object",
+        "properties": {
+            note_key: {"type": "string"},
+            **{d: {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]} for d in dimensions},
+        },
+        "required": [note_key, *dimensions],
+        "additionalProperties": False,
+    }
 
 
 def _judge_prompt(
@@ -225,7 +318,7 @@ class SwapConsistencyPanel:
             input=input, output=output, rubric=rubric, dimensions=dimensions, reference=reference
         )
         passes = [self.inner.evaluate(**kwargs)]
-        if _accepts_response_first(self.inner):
+        if accepts_argument(self.inner.evaluate, "response_first"):
             passes.append(self.inner.evaluate(**kwargs, response_first=True))
         models: list[str] = []
         for p in passes:
@@ -238,28 +331,22 @@ class SwapConsistencyPanel:
         mean = {
             d: round(sum(p.scores.get(d, 0.0) for p in scored) / len(scored), 3) for d in dimensions
         }
-        return PanelResult(scores=mean, models=tuple(models))
+        objections = tuple(dict.fromkeys(o for p in scored for o in p.objections))
+        return PanelResult(scores=mean, models=tuple(models), objections=objections)
 
 
-def _accepts_response_first(panel) -> bool:
+def accepts_argument(function, name: str) -> bool:
+    """Whether ``function`` takes keyword ``name`` (panels opt in to the extras)."""
     try:
-        params = inspect.signature(panel.evaluate).parameters
+        params = inspect.signature(function).parameters
     except (TypeError, ValueError):
         return False
-    return "response_first" in params or any(
-        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
-    )
+    return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
-def _text(response) -> str:
-    content = getattr(response, "content", response)
-    if isinstance(content, list):
-        return "".join(p.get("text", "") if isinstance(p, dict) else str(p) for p in content)
-    return str(content)
-
-
-def _parse_scores(text: str, dimensions: tuple[str, ...]) -> dict[str, float] | None:
-    """Scores from the first JSON object in ``text`` that carries every dimension.
+def _parse_reply(text: str, dimensions: tuple[str, ...]) -> tuple[dict[str, float], dict] | None:
+    """Scores from the first JSON object in ``text`` that carries every dimension,
+    with that whole object.
 
     ``<think>`` blocks are stripped first. ``None`` (the judge's vote is dropped)
     when no object has all dimensions as numbers — a missing dimension is a failed
@@ -283,33 +370,35 @@ def _parse_scores(text: str, dimensions: tuple[str, ...]) -> dict[str, float] | 
                 out[d] = min(5.0, max(0.0, float(value)))
         except (TypeError, ValueError):
             continue
-        return out
+        return out, obj
     return None
 
 
 def build_judge(spec, *, usage: UsageTracker | None = None) -> JudgePanel:
-    """Live PoLL panel when judge models are configured + importable; else heuristic.
+    """The panel a job's configuration asks for; the heuristic only when it asks for none.
 
     Model selection is configuration, not code (Engine-A parity): the
     ``ADH_JUDGE_MODELS`` deployment override wins when set, else the spec's
-    ``judge_config.models`` panel applies. Honors ``judge_config.position_swap``
-    (default True): the live panel is wrapped in :class:`SwapConsistencyPanel` so
-    every item is scored in both presentation orders. The deterministic heuristic
-    path is returned unwrapped — it has no presentation-order bias to mitigate.
+    ``judge_config.models`` panel applies. A configured panel that cannot be built raises
+    :class:`~adh.llm.ModelUnavailableError`: grading with a word-count formula instead
+    would stamp records as judged when no judge saw them.
+
+    Honors ``judge_config.position_swap`` (default True) for text jobs by wrapping the
+    live panel in :class:`SwapConsistencyPanel`. Captions are checked against one picture,
+    so there is no input/response order to swap.
     """
     cfg = getattr(spec, "judge_config", None)
     models = _configured_judge_models(cfg)
-    swap = bool(getattr(cfg, "position_swap", False)) if cfg is not None else False
-    panel: JudgePanel
     if not models:
-        panel = HeuristicJudge()
-    else:
-        try:
-            panel = LlmJuryPanel(models=models, usage=usage)
-        except Exception as exc:  # noqa: BLE001 - no extra / no key -> deterministic fallback
-            logger.warning("LlmJuryPanel unavailable (%s); using HeuristicJudge", exc)
-            panel = HeuristicJudge()
-    if swap and isinstance(panel, LlmJuryPanel):
+        return HeuristicJudge()
+    try:
+        panel = LlmJuryPanel(models=models, usage=usage)
+    except Exception as exc:  # noqa: BLE001 - reported as one actionable error
+        raise ModelUnavailableError(
+            f"cannot build the judge panel {list(models)}: {exc}", kind=Outage.PERMANENT
+        ) from exc
+    swap = bool(getattr(cfg, "position_swap", False)) if cfg is not None else False
+    if swap and not is_media_modality(getattr(spec, "modality", "text")):
         return SwapConsistencyPanel(panel)
     return panel
 

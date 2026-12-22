@@ -51,10 +51,12 @@ class SeedPoint:
     derived_from: tuple[str, ...] = ()
     # diversity-strategy metadata (OUTLINE §2.1, additive — downstream may ignore):
     # ``evolution_op`` names the evol_instruct operator that produced this seed;
-    # ``directive`` is a strategy-specific instruction-shaping hint a Generator MAY
-    # fold into its prompt (empty for plain persona-grid seeds).
+    # ``directive`` is a strategy-specific instruction-shaping hint the generator folds
+    # into its prompt (empty for plain persona-grid seeds). ``avoid`` lists questions the
+    # run already has on this topic; Engine B fills it in just before generation.
     evolution_op: str = ""
     directive: str = ""
+    avoid: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

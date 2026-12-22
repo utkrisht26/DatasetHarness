@@ -26,6 +26,7 @@ from adh.delivery.evals import evaluate_dataset
 from adh.delivery.publish import PublishRefusedError, publish_dataset
 from adh.discovery.models import CandidateSource, RankedSource, SourceEvaluation
 from adh.generation import SeedPoint
+from adh.verification import HeuristicJudge
 
 
 def _png(width: int = 640, height: int = 480, marker: int = 0) -> bytes:
@@ -218,6 +219,7 @@ def test_mixed_license_image_job_end_to_end(minimal_spec_dict, repo_root, tmp_pa
         spec,
         work_dir=tmp_path,
         seed_engine=_ChunksAsSeeds(chunks),
+        judge=HeuristicJudge(),
         schema_base_dir=repo_root,
         resume=False,
     )

@@ -10,7 +10,9 @@ synthesis + curation half:
 Every model call is metered into a :class:`UsageTracker`; the circuit breaker gates
 generation on ``max_llm_tokens`` / ``max_cost_usd`` / ``max_runtime_seconds``; and
 verified candidates are journaled to ``engine_b_verified.jsonl`` so a killed run
-resumes without regenerating. A coverage report against the taxonomy flags thin
+resumes without regenerating. A model outage stops the build with exit reason
+``model_unavailable`` and leaves the untried seeds open, so rerunning continues from
+there once the model is back. A coverage report against the taxonomy flags thin
 aspects — the signal Engine A uses to re-discover (the coverage-gap loop).
 """
 
@@ -61,7 +63,8 @@ from adh.delivery import (
     evaluate_dataset,
     write_dataset,
 )
-from adh.llm import UsageTracker
+from adh.generation.media_packager import package_asset
+from adh.llm import ModelUnavailableError, Outage, UsageTracker
 from adh.verification import JudgePanel, VerificationRouter, Verdict, build_judge
 
 from .limits import CircuitBreaker, RunMetrics
@@ -74,6 +77,15 @@ logger = logging.getLogger(__name__)
 # skipped, the jury rejects some), so one seed per record falls far short. Generation
 # stops once the target is verified, so unneeded seeds cost nothing.
 SEED_OVERSAMPLE = 3
+
+# Exit reason when a configured model could not be used. Not a success: rerun to continue.
+MODEL_UNAVAILABLE = "model_unavailable"
+# Seeds in a row a passing outage (timeout, overload) may cost before the build stops. More
+# than one, so a single input that hangs the model cannot block the seeds after it.
+MAX_CONSECUTIVE_OUTAGES = 3
+# Earlier questions on the same topic shown to the generator so it writes a new one.
+AVOID_RECENT = 8
+_AVOID_CHARS = 160
 
 
 @dataclass
@@ -144,11 +156,15 @@ def run_engine_b(
     # ---- collaborators (offline heuristics unless a model is configured) ----
     generator = generator or build_generator(spec, usage=usage)
     judge = judge or build_judge(spec, usage=usage)
-    router = VerificationRouter(spec=spec, verifier_hook=hook, judge=judge)
+    router = VerificationRouter(
+        spec=spec, verifier_hook=hook, judge=judge, base_dir=schema_base_dir
+    )
     novelty = NoveltyGate()
 
     # ---- seed the sampling space (diversity_strategy honored from the spec) ----
     target = _target_records(spec)
+    media = is_media_modality(spec.modality)
+    default_seeds = max(len(chunks), 1) if media else target * SEED_OVERSAMPLE
     seeds = (
         seed_engine
         or SeedEngine(
@@ -160,7 +176,7 @@ def run_engine_b(
         aspects=aspects,
         chunks=chunks,
         handoffs=handoffs,
-        n_seeds=n_seeds or target * SEED_OVERSAMPLE,
+        n_seeds=n_seeds or default_seeds,
         spec=spec,
     )
 
@@ -203,8 +219,18 @@ def run_engine_b(
         progress=progress,
     )
     notes.extend(state.notes)
+    if state.outage:
+        notes.append(
+            f"stopped because a model was unavailable: {state.outage}. Finished records are "
+            "kept; run the same command again to continue"
+        )
     skipped = state.counters.get("skipped_grounding", 0)
-    if skipped:
+    if skipped and media:
+        notes.append(
+            f"captioner skipped {skipped}/{len(seeds)} asset(s): off topic or not usable "
+            "(blurred, mostly text, collage, unreadable)"
+        )
+    elif skipped:
         notes.append(
             f"generator skipped {skipped}/{len(seeds)} seed(s): grounding not substantive "
             "(navigation, index or unrelated pages) — improve crawl quality to raise yield"
@@ -224,6 +250,8 @@ def run_engine_b(
 
     if exit_reason is None:
         exit_reason = "completed" if records else "no_records"
+    if len(records) < target:
+        notes.append(f"short of target: {len(records)}/{target} record(s) ({exit_reason})")
 
     metrics = _metrics_now(state.base_metrics, usage)
 
@@ -316,6 +344,9 @@ def _generate_and_verify(
 ) -> str | None:
     start = clock_seconds()
     total = len(seeds)
+    media = is_media_modality(spec.modality)
+    covered = _Covered(kept)
+    outages = 0  # consecutive seeds lost to a model outage
     done_before = sum(1 for s in seeds if s.seed_id in state.completed_seed_ids)
     logger.info(
         "engine B: %d seed(s) to generate (%d already complete), stopping at %d distinct record(s)",
@@ -352,47 +383,52 @@ def _generate_and_verify(
             state.notes.append(f"circuit breaker: {trip}")
             return trip.reason
 
+        if media and not _asset_passes(seed, spec=spec, router=router, state=state):
+            _finish_seed(work, state, seed)
+            continue
         try:
-            cands = generator.generate(seed, spec=spec, store=store)
-        except SeedSkipped:
+            try:
+                cands = generator.generate(
+                    replace(seed, avoid=covered.recent(seed.aspect_id)), spec=spec, store=store
+                )
+            except (SeedSkipped, ModelUnavailableError):
+                raise
+            except Exception as exc:  # noqa: BLE001 - a failed seed must not kill the run
+                logger.warning("generation failed for seed %s: %s", seed.seed_id, exc)
+                state.counters["generation_errors"] += 1
+                _finish_seed(work, state, seed)  # durable evidence even if every seed fails
+                continue
+            # Verified before anything is recorded: an outage half way leaves the seed open.
+            judged = [
+                (cand, router.verify(cand) if novelty.is_novel(_novelty_key(cand)) else None)
+                for cand in cands
+            ]
+        except SeedSkipped as exc:
+            logger.info("seed %s skipped: %s", seed.seed_id, exc.reason)
             state.counters["skipped_grounding"] += 1
-            state.completed_seed_ids.add(seed.seed_id)
-            _save_bstate(work, state)
+            _finish_seed(work, state, seed)
             continue
-        except Exception as exc:  # noqa: BLE001 - a failed seed must not kill the run
-            logger.warning("generation failed for seed %s: %s", seed.seed_id, exc)
-            state.counters["generation_errors"] += 1
-            state.completed_seed_ids.add(seed.seed_id)
-            _save_bstate(work, state)  # durable evidence even if every seed fails
-            continue
-        for cand in cands:
+        except ModelUnavailableError as exc:
+            outages += 1
+            logger.warning("seed %s left for later: %s", seed.seed_id, exc)
+            if exc.kind is Outage.PERMANENT or outages >= MAX_CONSECUTIVE_OUTAGES:
+                state.outage = str(exc)
+                return MODEL_UNAVAILABLE
+            continue  # the seed stays open: nothing was decided about it
+        outages = 0
+        for cand, verdict in judged:
             state.counters["generated"] += 1
-            if not novelty.is_novel(_novelty_key(cand)):
+            if verdict is None:
                 state.counters["dropped_novelty"] += 1
                 continue
-            verdict = router.verify(cand)
             if verdict.dropped:
-                state.counters[f"dropped_{verdict.stage}"] += 1
-                logger.warning(
-                    "candidate %s rejected at %s: %s",
-                    cand.candidate_id,
-                    verdict.stage,
-                    verdict.reason,
-                )
-                # Keep a bounded sample of distinct reasons in the durable build
-                # summary, without persisting rejected (potentially PII) content.
-                note = f"verification rejection ({verdict.stage}): {verdict.reason[:500]}"
-                if (
-                    note not in state.notes
-                    and sum(n.startswith("verification rejection (") for n in state.notes) < 10
-                ):
-                    state.notes.append(note)
+                _record_rejection(state, cand, verdict)
                 continue
             kept.append((cand, verdict))
             progress.add(cand)
+            covered.add(cand)
             _append_verified(verified_path, cand, verdict)
-        state.completed_seed_ids.add(seed.seed_id)
-        _save_bstate(work, state)
+        _finish_seed(work, state, seed)
         done_before += 1
         c = state.counters
         logger.info(
@@ -407,7 +443,59 @@ def _generate_and_verify(
             c.get("dropped_jury", 0),
             c.get("generation_errors", 0),
         )
+    if outages:
+        # The last seeds failed on an outage and nothing after them succeeded.
+        state.outage = "the last seed(s) could not reach a model"
+        return MODEL_UNAVAILABLE
     return None
+
+
+def _finish_seed(work: Path, state: _BState, seed) -> None:
+    state.completed_seed_ids.add(seed.seed_id)
+    _save_bstate(work, state)
+
+
+def _asset_passes(seed, *, spec, router: VerificationRouter, state) -> bool:
+    """Check the staged file itself before a model spends time on it."""
+    asset = package_asset(seed, spec=spec)
+    if asset is None:
+        return False
+    verdict = router.check_asset(asset)
+    if verdict is None or verdict.kept:
+        return True
+    _record_rejection(state, asset, verdict)
+    return False
+
+
+def _record_rejection(state, cand: Candidate, verdict: Verdict) -> None:
+    state.counters[f"dropped_{verdict.stage}"] += 1
+    logger.warning(
+        "candidate %s rejected at %s: %s", cand.candidate_id, verdict.stage, verdict.reason
+    )
+    # Keep a bounded sample of distinct reasons in the durable build summary, without
+    # persisting rejected (potentially PII) content.
+    note = f"verification rejection ({verdict.stage}): {verdict.reason[:500]}"
+    if (
+        note not in state.notes
+        and sum(n.startswith("verification rejection (") for n in state.notes) < 10
+    ):
+        state.notes.append(note)
+
+
+class _Covered:
+    """Accepted questions per aspect, newest last, for the generator to steer away from."""
+
+    def __init__(self, kept: list[tuple[Candidate, Verdict]]) -> None:
+        self._inputs: dict[str, list[str]] = defaultdict(list)
+        for cand, _ in kept:
+            self.add(cand)
+
+    def add(self, cand: Candidate) -> None:
+        if cand.media is None:
+            self._inputs[cand.aspect_id].append(" ".join(cand.input.split())[:_AVOID_CHARS])
+
+    def recent(self, aspect_id: str) -> tuple[str, ...]:
+        return tuple(self._inputs[aspect_id][-AVOID_RECENT:])
 
 
 # --------------------------------------------------------------------- curation stage
@@ -543,6 +631,7 @@ class _BState:
     base_metrics: RunMetrics = field(default_factory=RunMetrics)  # spend carried across resumes
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     notes: list[str] = field(default_factory=list)
+    outage: str = ""  # why this build stopped early; not carried into the next one
 
     def to_dict(self) -> dict:
         return {
