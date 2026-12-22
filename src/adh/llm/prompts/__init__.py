@@ -2,7 +2,7 @@
 
 One module per job, each constant documented with its placeholders and caller:
 
-* :mod:`.discovery`  — source-discovery deep agent, web-scout subagent, mid-run nudges
+* :mod:`.discovery`  — discovery planner (plan, judge candidates); opt-in deep agent
 * :mod:`.relevance`  — crawl-time page relevance judge
 * :mod:`.generation` — record generator (system, per-seed prompt, JSON correction)
 * :mod:`.caption`    — vision captions: writing them and checking them against the asset
@@ -37,6 +37,13 @@ from .discovery import (
     DISCOVERY_REVIEW_HINT,
     DISCOVERY_WEB_SCOUT,
     DISCOVERY_WEB_SCOUT_DESCRIPTION,
+    JUDGE_CANDIDATES,
+    PLAN_MEDIA,
+    PLAN_MORE_QUERIES,
+    PLAN_TEXT,
+    render_judge_candidates_prompt,
+    render_more_queries_prompt,
+    render_plan_prompt,
 )
 from .generation import (
     GENERATION_AVOID,
@@ -88,19 +95,26 @@ __all__ = [
     "GENERATION_SHAPE_HARD",
     "GENERATION_SHAPE_HARD_CODE",
     "GENERATION_SYSTEM",
+    "JUDGE_CANDIDATES",
     "JUDGE_DEFAULT_RUBRIC",
     "JUDGE_REFERENCE_BLOCK",
     "JUDGE_RUBRIC_SECTION",
     "JUDGE_SYSTEM",
     "JUDGE_USER",
     "JUDGE_USER_RESPONSE_FIRST",
+    "PLAN_MEDIA",
+    "PLAN_MORE_QUERIES",
+    "PLAN_TEXT",
     "RELEVANCE_JUDGE",
     "generation_shape_instructions",
     "generation_system_prompt",
     "render_caption_check",
     "render_caption_prompt",
     "render_generation_prompt",
+    "render_judge_candidates_prompt",
     "render_judge_prompt",
     "render_judge_system",
+    "render_more_queries_prompt",
+    "render_plan_prompt",
     "rubric_dimensions",
 ]

@@ -19,6 +19,7 @@ from .deep_agent import (
     DiscoveryReport,
     FallbackDiscoveryAgent,
 )
+from .planner import ModelPlanner, PlanningError
 from .models import (
     Aspect,
     CandidateSource,
@@ -34,6 +35,8 @@ __all__ = [
     "DeepAgentDiscoveryAgent",
     "FallbackDiscoveryAgent",
     "DiscoveryAgentError",
+    "ModelPlanner",
+    "PlanningError",
     "DiscoveryNoProgress",
     "DiscoveryReport",
     "DiscoveryConfig",

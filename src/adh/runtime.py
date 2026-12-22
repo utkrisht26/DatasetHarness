@@ -2,10 +2,10 @@
 
 One place answers "what does this machine actually have?" — the optional extras
 (Tavily meta-search, HF dataset registry, Crawl4AI web channel), provider keys
-from the environment, and the deepagents discovery stack. ``adh run`` and
-``POST /api/runs`` compose these same helpers, so both entrypoints behave
-identically: deep discovery over live ports when configured, deterministic
-heuristic fallbacks otherwise, and every LLM call metered into the run's
+from the environment, and the discovery stack. ``adh run`` and ``POST /api/runs``
+compose these same helpers, so both entrypoints behave identically: model-planned
+discovery over live ports when a discovery model is configured, the deterministic
+heuristic when it is turned off, and every LLM call metered into the run's
 :class:`UsageTracker`.
 """
 
@@ -192,32 +192,51 @@ def live_channels() -> dict:
     return channels
 
 
-def live_agent_factory(discovery_model: str | None) -> Callable:
-    """Deep discovery over live ports when configured; heuristic otherwise.
+# Topics a planner researches: one per this many target records, from two to six.
+RECORDS_PER_PLANNED_ASPECT = 5
 
-    The returned factory receives the run's :class:`UsageTracker` so every
-    deepagents model call is metered into that run's metrics (decision 4).
-    ``discovery_model=None`` selects the heuristic agent outright.
+
+def live_agent_factory(discovery_model: str | None) -> Callable:
+    """Discovery over live ports, planned by ``discovery_model``; heuristic without one.
+
+    The model plans and judges in a handful of calls (:class:`ModelPlanner`).
+    ``ADH_DISCOVERY_AGENT=deep`` hands the whole search to a deepagents loop instead, with
+    the planner as its safety net. Neither falls back to the heuristic: a model that is
+    configured but cannot be used is an outage, and is raised as one.
+
+    The returned factory receives the run's :class:`UsageTracker` so every model call is
+    metered into that run's metrics (decision 4).
     """
     from adh.discovery import (
         DeepAgentDiscoveryAgent,
+        DiscoveryConfig,
         FallbackDiscoveryAgent,
+        ModelPlanner,
         SourceDiscoveryAgent,
     )
 
     search, registry = live_ports()
 
     def factory(usage):
-        heuristic = SourceDiscoveryAgent(
-            search=search, registry=registry, media_provider=live_media_provider()
-        )
         if discovery_model is None:
-            return heuristic
+            return SourceDiscoveryAgent(
+                search=search, registry=registry, media_provider=live_media_provider()
+            )
+        planned = SourceDiscoveryAgent(
+            llm=ModelPlanner(discovery_model, usage=usage),
+            search=search,
+            registry=registry,
+            media_provider=live_media_provider(),
+            config=DiscoveryConfig(records_per_aspect=RECORDS_PER_PLANNED_ASPECT),
+        )
+        if get_settings().discovery_agent != "deep":
+            return planned
         return FallbackDiscoveryAgent(
             primary=DeepAgentDiscoveryAgent(
                 model=discovery_model, search=search, registry=registry, usage=usage
             ),
-            fallback=heuristic,
+            fallback=planned,
+            fallback_name="planner",
         )
 
     return factory

@@ -147,7 +147,19 @@ def plan_run(
     discovery_attributes = {"agent": type(agent).__name__}
     with bind_telemetry(telemetry):
         with telemetry.span("discovery", "phase", attributes=discovery_attributes):
-            plan = agent.discover(spec, work_dir=work)
+            try:
+                plan = agent.discover(spec, work_dir=work)
+            except Exception as exc:
+                save_record(
+                    work,
+                    replace(
+                        record,
+                        status=RunStatus.FAILED,
+                        exit_reason="discovery_error",
+                        error=str(exc),
+                    ),
+                )
+                raise
             discovery_attributes.update(
                 {
                     "sources": len(plan.sources),
