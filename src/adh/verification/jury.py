@@ -57,6 +57,10 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MAX_TOKENS = 400
 # A caption judge scoring correctness below this doubts something the caption states.
 CAPTION_CORRECTNESS_FLOOR = 4.0
+# The same for text, where the judges are told that a factual error means 2 or less. The
+# average alone would let a well-written wrong answer through: 1, 5, 5, 5 makes 4.
+TEXT_ACCURACY_FLOOR = 3.0
+ACCURACY_DIMENSIONS = frozenset({"accuracy", "correctness", "factuality", "truthfulness"})
 _CALL_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = (1.0, 4.0)
 _sleep = time.sleep  # indirection so tests can fast-forward the backoff
@@ -209,13 +213,13 @@ class LlmJuryPanel:
             used.append(model_id)
             for d in dimensions:
                 per_dim[d].append(scores[d])
-            if media_path is not None and scores.get("correctness", 5.0) < (
-                CAPTION_CORRECTNESS_FLOOR
-            ):
-                objections.append(
-                    f"{model_id} scored correctness {scores['correctness']:g}: "
-                    f"{str(payload.get('errors', '')).strip()[:200] or 'no reason given'}"
-                )
+            floor = CAPTION_CORRECTNESS_FLOOR if media_path is not None else TEXT_ACCURACY_FLOOR
+            objections.extend(
+                f"{model_id} scored {d} {scores[d]:g}: "
+                f"{str(payload.get(note_key, '')).strip()[:200] or 'no reason given'}"
+                for d in dimensions
+                if d in ACCURACY_DIMENSIONS and scores[d] < floor
+            )
         if not used:
             if failure is not None:  # nothing was judged, so nothing is rejected
                 raise ModelUnavailableError(f"no judge could be asked: {failure}") from failure

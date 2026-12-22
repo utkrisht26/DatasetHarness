@@ -316,7 +316,8 @@ def _cmd_make(args: argparse.Namespace) -> int:
             if callable(close):
                 close()
 
-    print(f"\n{result.outcome}: {result.records} of {result.target} record(s) — {result.reason}")
+    print(f"\n{result.outcome}: {result.records} of {result.target} record(s)", end="")
+    print("" if result.outcome == "complete" else f" — {result.reason}")
     if result.build is not None:
         counts = result.build.counts
         print(f"  dataset:   {result.build.dataset_dir}")

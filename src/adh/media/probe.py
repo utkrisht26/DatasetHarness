@@ -223,18 +223,17 @@ def _skip_gif_subblocks(fh) -> bytes | None:
     Returns ``None`` on premature EOF (callers fail closed). Only the first block
     is retained — enough to identify application extensions like NETSCAPE2.0.
     """
-    size_raw = fh.read(1)
-    if not size_raw:
-        return None
-    size = size_raw[0]
-    if size == 0:  # chain terminator
-        return b""
-    first = fh.read(size)
-    if len(first) < size:
-        return None
-    if _skip_gif_subblocks(fh) is None:
-        return None
-    return first
+    first = None
+    while True:  # a loop, not recursion: one frame can hold thousands of blocks
+        size_raw = fh.read(1)
+        if not size_raw:
+            return None
+        if size_raw[0] == 0:  # chain terminator
+            return first or b""
+        block = fh.read(size_raw[0])
+        if len(block) < size_raw[0]:
+            return None
+        first = first or block
 
 
 def _probe_gif(p: Path) -> MediaProbeResult:

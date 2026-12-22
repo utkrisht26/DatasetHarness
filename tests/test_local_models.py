@@ -291,3 +291,36 @@ def test_a_judge_that_only_babbles_does_reject(monkeypatch, photo):
     result = _check(_panel(monkeypatch, a=Scripted("lovely picture")), photo)
 
     assert result.overall == 0
+
+
+# --------------------------------------------------------------------- text jury
+def _ask(panel, dimensions=("helpfulness", "truthfulness")):
+    return panel.evaluate(
+        input="What does list.sort() return?",
+        output="A new sorted list.",
+        rubric="",
+        dimensions=dimensions,
+    )
+
+
+def _grades(reasoning="fine", **scores) -> str:
+    return json.dumps({"reasoning": reasoning, **scores})
+
+
+def test_a_well_written_wrong_answer_is_rejected(monkeypatch):
+    panel = _panel(
+        monkeypatch,
+        a=Scripted(_grades(helpfulness=5, truthfulness=5)),
+        b=Scripted(_grades("sort() returns None", helpfulness=5, truthfulness=1)),
+    )
+
+    result = _ask(panel)
+
+    assert result.overall > 3.5
+    assert result.objections == ("b scored truthfulness 1: sort() returns None",)
+
+
+def test_a_small_inaccuracy_is_left_to_the_average(monkeypatch):
+    judge = Scripted(_grades(helpfulness=1, truthfulness=3))
+
+    assert _ask(_panel(monkeypatch, a=judge)).objections == ()

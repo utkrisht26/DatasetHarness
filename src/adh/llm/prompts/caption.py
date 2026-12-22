@@ -19,12 +19,16 @@ _FRAMES_NOTE = (
     "as a whole, including what moves or changes. Never mention frames.\n\n"
 )
 
-# Placeholders: {frames_note}, {medium}, {language}, {topic}, {style}.
+# Placeholders: {frames_note}, {medium}, {language}, {topic}, {style}. The rule on numbers is
+# there because small models miscount and small judges do not notice: a convoy of five cars,
+# one of them half hidden, became "Four SUVs" and two judges gave it full marks.
 CAPTION_WRITE = (
     "{frames_note}Write a caption for this {medium} for a training dataset. One or two plain "
     "sentences in {language}, at most 45 words.\n"
-    "- Name the main subject, what it is doing, and the setting. Give colours, counts and "
-    "materials where they are clear.\n"
+    "- Name the main subject, what it is doing, and the setting. Give colours and materials "
+    "where they are clear.\n"
+    "- Give an exact number only for one, two or three things that are all in full view. For "
+    'more, or when some are partly hidden, write "several" or "a group of".\n'
     "- State only what can be seen. Do not guess names, places, brands, dates, feelings or "
     "what happens outside the picture. If you are unsure of a detail, leave it out.\n"
     '- Start with the subject. Do not write "This {medium} shows", opinions, or '

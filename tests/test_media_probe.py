@@ -171,6 +171,18 @@ def test_probe_jpeg_walks_to_the_sof_segment(tmp_path):
     assert result.duration_s is None
 
 
+def test_probe_gif_reads_frames_of_any_size(tmp_path):
+    """A frame is a chain of blocks of at most 255 bytes: 1.3 MB makes 5000 of them."""
+    small = _gif_bytes()
+    blocks = (b"\xff" + b"\x00" * 255) * 5000
+    large = _clip_file(tmp_path, small.replace(b"\x02\x44\x01\x00", blocks + b"\x00"), name="l.gif")
+    cut = _clip_file(tmp_path, large.read_bytes()[:-400], name="cut.gif")
+
+    assert (probe_media(large).width, probe_media(large).height) == (20, 10)
+    with pytest.raises(MediaProbeError, match="truncated"):
+        probe_media(cut)
+
+
 def test_probe_gif_distinguishes_static_from_animated(tmp_path):
     static = _clip_file(tmp_path, _gif_bytes(frames=1), name="a.gif")
     looping = _clip_file(tmp_path, _gif_bytes(frames=3), name="b.gif")

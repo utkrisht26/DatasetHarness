@@ -311,6 +311,15 @@ def test_default_entity_set_is_direct_identifiers_only():
         assert noisy not in DEFAULT_PII_ENTITIES
 
 
+def test_the_language_model_is_loaded_once_for_all_builds():
+    """Each top-up of a dataset is a build; a copy of the model for each filled the memory."""
+    first = _presidio_redactor()
+    second = _presidio_redactor(entities=["PERSON"])
+
+    assert first._analyzer is second._analyzer
+    assert first.entities != second.entities
+
+
 def test_pii_entities_env_override_reaches_the_redactor(monkeypatch):
     pytest.importorskip("presidio_analyzer")
     monkeypatch.setenv("ADH_PII_ENTITIES", "person, EMAIL_ADDRESS")
