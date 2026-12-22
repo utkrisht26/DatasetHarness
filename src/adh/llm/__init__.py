@@ -2,7 +2,13 @@
 
 from __future__ import annotations
 
-from .errors import ModelUnavailableError, Outage, as_unavailable, classify_outage
+from .errors import (
+    ModelUnavailableError,
+    Outage,
+    as_unavailable,
+    classify_outage,
+    is_refused_request,
+)
 from .models import (
     DEFAULT_CHAT_MODEL,
     GENERATOR_MODELS_ENV,
@@ -37,4 +43,5 @@ __all__ = [
     "as_unavailable",
     "ask_structured",
     "classify_outage",
+    "is_refused_request",
 ]

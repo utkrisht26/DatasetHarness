@@ -70,6 +70,9 @@ class FetchContext:
     # aspect_id -> (topic, *keywords) from the plan: the vocabulary a deep crawl
     # judges followed pages against. Empty when the caller has no plan.
     aspect_terms: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # Content hashes the run already has. The MEDIA channel skips them, so asking the same
+    # question again returns further results rather than the same ones.
+    acquired: frozenset[str] = frozenset()
 
 
 @runtime_checkable

@@ -3,27 +3,38 @@
 Unlike the text channels, assets never enter the corpus store: each hit streams
 through :class:`MediaStagingStore` (budgeted, atomic, sha256-addressed) and the
 :class:`CorpusChunk` points at the staged file with its metadata in a sidecar.
-Gates enforced here per spec: asset-type match, license compatibility (with the
+Gates enforced here per spec: asset-type match, the spec's allowed licenses (with the
 two-layer ``allow_unknown_licenses`` opt-in), temporal bounds on temporal types
 only, orientation, and the storage budget; saturation stays with the governor.
+
+``max_items_per_source`` counts assets **new to the run**. Hits the run already has are
+passed over without a download, so topping up a job with the same query digs deeper into
+the results instead of returning the same pictures.
+
+What a source says about size, length and format is a hint for filtering before the
+download. Once the file is on disk they are read from it, and the filters apply again.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from adh.channels.base import FetchContext, make_chunk_id
 from adh.contract import DiscoveryConstraints, SourceChannel, resolved_media_types
-from adh.contract.licenses import is_compatible, normalize_license
+from adh.contract.licenses import normalize_license
 from adh.corpus.models import CorpusChunk
 from adh.corpus.store import PREVIEW_CHARS
+from adh.discovery.agent import license_ok
 from adh.discovery.models import RankedSource
+from adh.media.probe import MediaProbeError, MediaProbeResult, probe_media
 from adh.provenance import approx_token_count
 
+from .composite import provider_for
 from .provider import MediaHit, MediaProvider
-from .staging import MediaStagingStore, StorageBudgetExceeded
+from .staging import MediaStagingStore, StagedClip, StorageBudgetExceeded
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +55,11 @@ _EXT_FOR_TYPE: dict[str, str] = {
 # Rendition URL suffixes trusted for coarse "image" hits whose media_type does
 # not name the container; anything else (extensionless CDN links) lands on jpg.
 _IMAGE_URL_EXTS = frozenset({"jpg", "jpeg", "png", "webp"})
+
+
+# Hits asked for per asset wanted: licences, orientation and dead links use some up.
+_SEARCH_MARGIN = 3
+_MAX_SEARCH = 1000
 
 
 def _ext_for(hit: MediaHit) -> str:
@@ -85,13 +101,16 @@ class MediaChannel:
         staging = MediaStagingStore(
             ctx.staging_root, max_bytes=ctx.spec.limits.max_storage_mb * 1024 * 1024
         )
-        allow_unknown = ctx.spec.discovery.allow_unknown_licenses
+        refused: Counter[str] = Counter()
 
         chunks: list[CorpusChunk] = []
-        seen_shas: set[str] = set()
-        for hit in self.provider.search(
-            query, limit=ctx.max_items_per_source, media_types=tuple(sorted(wanted))
-        ):
+        seen_shas: set[str] = set(ctx.acquired)
+        on_disk = staging.staged_by_media_id(ctx.job_id)
+        depth = min(ctx.max_items_per_source * _SEARCH_MARGIN + len(ctx.acquired), _MAX_SEARCH)
+        provider = provider_for(self.provider, ctx.spec)
+        for hit in provider.search(query, limit=depth, media_types=tuple(sorted(wanted))):
+            if len(chunks) >= ctx.max_items_per_source:
+                break
             if ctx.governor.should_stop(aspect_id):  # flush the frontier mid-source
                 logger.info("aspect %r saturated; flushing media frontier", aspect_id)
                 break
@@ -107,43 +126,31 @@ class MediaChannel:
                 continue
             if not _passes_filters(hit, constraints):
                 continue
-            normalized = normalize_license(hit.license)
-            known_ok = is_compatible(hit.license, ctx.spec.output_license)
-            unknown_ok = normalized == "unknown" and allow_unknown
-            if not (known_ok or unknown_ok):
-                logger.warning(
-                    "skipping %s %s: license %r incompatible with output %r%s",
-                    hit.media_type,
-                    hit.media_id,
-                    hit.license,
-                    ctx.spec.output_license,
-                    (
-                        " (and unknown licenses are not allowed by this spec)"
-                        if normalized == "unknown"
-                        else ""
-                    ),
-                )
+            if not license_ok(hit.license, ctx.spec):
+                refused[normalize_license(hit.license)] += 1
                 continue
+
+            clip = on_disk.get(hit.media_id)
+            if clip is not None and clip.sha256 in seen_shas:
+                continue  # already in this run
 
             ext = _ext_for(hit)
             meta = {
                 "media_id": hit.media_id,
                 "title": hit.title,
                 "tags": list(hit.tags),
-                "license": normalized,
+                "license": normalize_license(hit.license),
                 "url": hit.page_url,
                 "attribution": hit.attribution,
-                "duration_s": hit.duration_s if _is_temporal(hit) else None,
-                "width": hit.width,
-                "height": hit.height,
-                "format": ext,
                 "media_type": hit.media_type,
+                **_measured_meta(hit, ext),
             }
             # download sits inside the guard too: streaming providers raise
             # during acquisition (hotlink 403s), not only during staging.
             try:
-                payload = hit.content if hit.content is not None else self.provider.download(hit)
-                clip = staging.stage(ctx.job_id, payload, ext=ext, meta=meta)
+                if clip is None:
+                    data = hit.content if hit.content is not None else provider.download(hit)
+                    clip = staging.stage(ctx.job_id, data, ext=ext, meta=meta)
             except StorageBudgetExceeded as exc:
                 logger.warning("media storage budget reached for job %s: %s", ctx.job_id, exc)
                 break
@@ -155,6 +162,19 @@ class MediaChannel:
             if clip.sha256 in seen_shas:  # identical bytes re-surfaced: keep one chunk
                 continue
             seen_shas.add(clip.sha256)
+
+            measured = _measure(clip)
+            if measured is not None:
+                hit = replace(
+                    hit,
+                    width=measured.width or 0,
+                    height=measured.height or 0,
+                    duration_s=measured.duration_s or 0.0,
+                )
+                ext = _EXT_FOR_TYPE.get(measured.media_type, ext)
+                staging.write_meta(clip, meta | _measured_meta(hit, ext))
+                if not _passes_filters(hit, constraints):
+                    continue
 
             preview = _preview(hit)
             chunks.append(
@@ -178,8 +198,37 @@ class MediaChannel:
                     n_bytes=clip.bytes,
                 )
             )
-            ctx.governor.observe(aspect_id, preview)
+            # Every asset is new by construction. Its title says nothing about that: untitled
+            # or same-titled photos would look "saturated" after three.
+            ctx.governor.observe(aspect_id, clip.sha256)
+        if refused:
+            logger.warning(
+                "%r: passed over %s; the spec allows %s%s",
+                query,
+                ", ".join(f"{n} under licence {name}" for name, n in refused.most_common()),
+                ", ".join(ctx.spec.allowed_licenses),
+                "" if "unknown" not in refused else " (allow_unknown_licenses is off)",
+            )
         return chunks
+
+
+def _measure(clip: StagedClip) -> MediaProbeResult | None:
+    try:
+        return probe_media(clip.path)
+    except (MediaProbeError, OSError) as exc:
+        # Not dropped here: the record schema's media probe is the judge of that, and it
+        # leaves a counted, explained rejection.
+        logger.warning("cannot read %s as media: %s", clip.path.name, exc)
+        return None
+
+
+def _measured_meta(hit: MediaHit, ext: str) -> dict:
+    return {
+        "duration_s": hit.duration_s if _is_temporal(hit) else None,
+        "width": hit.width or None,
+        "height": hit.height or None,
+        "format": ext,
+    }
 
 
 def _query_of(locator: str) -> str:

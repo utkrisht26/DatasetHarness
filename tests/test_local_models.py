@@ -1,0 +1,293 @@
+"""Models that run locally or fail remotely: ids, replies, pictures, and outages.
+
+No server is contacted; ``tests/`` holds only what can be checked without one.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from langchain_core.messages import AIMessage
+from pydantic import BaseModel
+
+from adh.contract.families import distinct_families, model_family
+from adh.llm import (
+    BadReplyError,
+    ModelUnavailableError,
+    Outage,
+    ask_structured,
+    as_unavailable,
+    build_chat_model,
+    classify_outage,
+    is_refused_request,
+)
+from adh.llm.prompts import CAPTION_DIMENSIONS
+from adh.llm.vision import FRAME_COUNT, IMAGE_MAX_SIDE, UnreadableMediaError, look_at
+from adh.verification import jury
+from adh.verification.jury import LlmJuryPanel
+
+
+class ProviderError(Exception):
+    def __init__(self, message="refused", status_code=None):
+        super().__init__(message)
+        if status_code is not None:
+            self.status_code = status_code
+
+
+class Scripted:
+    """A chat model that plays back replies; an exception in the list is raised."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls: list[tuple[list, dict]] = []
+
+    def invoke(self, messages, **kwargs):
+        self.calls.append((messages, kwargs))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply if isinstance(reply, AIMessage) else AIMessage(content=reply)
+
+
+# -------------------------------------------------------------------- outages
+@pytest.mark.parametrize(
+    ("exc", "kind"),
+    [
+        (ProviderError(status_code=401), Outage.PERMANENT),
+        (ProviderError(status_code=404), Outage.PERMANENT),
+        (ProviderError(status_code=429), Outage.TRANSIENT),
+        (ProviderError(status_code=503), Outage.TRANSIENT),
+        (ProviderError("unexpected EOF", status_code=-1), Outage.TRANSIENT),
+        (ConnectionRefusedError(), Outage.TRANSIENT),
+        (TimeoutError(), Outage.TRANSIENT),
+        (ProviderError(status_code=400), None),
+        (ValueError("a bug of ours"), None),
+    ],
+)
+def test_outages_are_told_apart_from_other_failures(exc, kind):
+    assert classify_outage(exc) is kind
+
+
+def test_only_a_4xx_about_the_request_is_a_refusal():
+    assert is_refused_request(ProviderError(status_code=400))
+    assert not is_refused_request(ProviderError(status_code=429))
+    assert not is_refused_request(ValueError())
+
+
+def test_a_wrapped_outage_is_still_an_outage():
+    try:
+        try:
+            raise ConnectionRefusedError
+        except ConnectionRefusedError as inner:
+            raise RuntimeError("sdk wrapper") from inner
+    except RuntimeError as exc:
+        assert classify_outage(exc) is Outage.TRANSIENT
+
+
+def test_a_missing_local_model_comes_with_the_command_that_fixes_it():
+    error = as_unavailable(ProviderError("not found", status_code=404), "ollama:gemma3:4b")
+
+    assert "ollama pull gemma3:4b" in str(error)
+
+
+# ------------------------------------------------------------------- the adapter
+def test_local_models_get_a_context_window_and_per_call_options(monkeypatch):
+    monkeypatch.setenv("ADH_OLLAMA_NUM_CTX", "4096")
+    model = build_chat_model("ollama:gemma3:4b", temperature=0.0)
+
+    params = model._chat_params([], max_tokens=99_999, temperature=0.4, format={"type": "object"})
+
+    assert params["model"] == "gemma3:4b"
+    assert params["options"]["num_ctx"] == 4096  # not Ollama's silent default
+    assert params["options"]["num_predict"] == 2048  # half the window stays for the prompt
+    assert params["options"]["temperature"] == 0.4
+    assert params["format"] == {"type": "object"}
+    assert "max_tokens" not in params
+
+
+# --------------------------------------------------------------- typed answers
+class Answer(BaseModel):
+    colour: str
+
+
+def test_an_invalid_reply_gets_one_correction():
+    model = Scripted("blue, I think", '```json\n{"colour": "blue"}\n```')
+
+    answer, _ = ask_structured(model, ["q"], Answer, max_tokens=50)
+
+    assert answer.colour == "blue"
+    assert "not a JSON object" in model.calls[1][0][-1].content
+
+
+def test_a_reply_cut_short_gets_more_room_not_a_correction():
+    cut = AIMessage(content='{"colour": "bl', response_metadata={"done_reason": "length"})
+    model = Scripted(cut, '{"colour": "blue"}')
+
+    ask_structured(model, ["q"], Answer, max_tokens=50)
+
+    (first, first_kwargs), (second, second_kwargs) = model.calls
+    assert second == first
+    assert second_kwargs["max_tokens"] == 3 * first_kwargs["max_tokens"]
+
+
+def test_two_bad_replies_raise_instead_of_guessing():
+    with pytest.raises(BadReplyError, match="colour"):
+        ask_structured(Scripted("{}", '{"color": "x"}'), ["q"], Answer, max_tokens=50)
+
+
+# --------------------------------------------------------------- model families
+@pytest.mark.parametrize(
+    ("model_id", "family"),
+    [
+        ("ollama:gemma3:4b", "google"),
+        ("ollama:qwen3-vl:4b-instruct", "qwen"),
+        ("openai:qwen/qwen3-32b", "qwen"),
+        ("openai:gpt-5-mini", "openai"),
+        ("openai:somelab/their-model", "somelab"),
+        ("ollama:something-new", "ollama"),
+    ],
+)
+def test_family_is_who_trained_the_model(model_id, family):
+    assert model_family(model_id) == family
+
+
+def test_two_local_models_can_form_a_panel():
+    assert len(distinct_families(["ollama:gemma3:4b", "ollama:qwen3-vl:4b"])) == 2
+    assert len(distinct_families(["ollama:qwen3:8b", "openai:qwen/qwen3-32b"])) == 1
+
+
+# --------------------------------------------------------------------- pictures
+def _decode(part: dict):
+    import base64
+    import io
+
+    from PIL import Image
+
+    data = part["image_url"]["url"].split(",", 1)[1]
+    return Image.open(io.BytesIO(base64.b64decode(data)))
+
+
+def test_large_and_transparent_images_become_small_opaque_ones(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "logo.png"
+    Image.new("RGBA", (3000, 1500), (255, 0, 0, 0)).save(path)
+
+    view = look_at(path)
+    picture = _decode(view.parts[0])
+
+    assert view.medium == "image" and len(view.parts) == 1
+    assert picture.size == (IMAGE_MAX_SIDE, IMAGE_MAX_SIDE // 2)
+    assert min(picture.getpixel((5, 5))) > 250  # white, not black
+
+
+def test_a_clip_is_seen_as_frames_in_order(tmp_path):
+    import av
+    from PIL import Image
+
+    path = tmp_path / "clip.mp4"
+    with av.open(str(path), "w") as out:
+        stream = out.add_stream("mpeg4", rate=10)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for i in range(40):  # brightens steadily over four seconds
+            shade = Image.new("RGB", (64, 48), (i * 6,) * 3)
+            for packet in stream.encode(av.VideoFrame.from_image(shade)):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+    view = look_at(path)
+    brightness = [_decode(p).convert("L").getpixel((30, 20)) for p in view.parts]
+
+    assert view.medium == "video" and len(view.parts) == FRAME_COUNT
+    assert brightness == sorted(brightness) and brightness[-1] - brightness[0] > 100
+
+
+def test_a_file_that_is_not_media_is_unreadable(tmp_path):
+    path = tmp_path / "x.png"
+    path.write_bytes(b"<html>404</html>")
+
+    with pytest.raises(UnreadableMediaError):
+        look_at(path)
+
+
+# ------------------------------------------------------------------ caption jury
+@pytest.fixture
+def photo(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "photo.png"
+    Image.new("RGB", (32, 32), "green").save(path)
+    return str(path)
+
+
+def _panel(monkeypatch, **judges) -> LlmJuryPanel:
+    monkeypatch.setattr("adh.llm.build_chat_model", lambda model_id, **_: judges[model_id])
+    monkeypatch.setattr(jury, "_sleep", lambda seconds: None)
+    return LlmJuryPanel(models=tuple(judges))
+
+
+def _check(panel, photo):
+    return panel.evaluate(
+        input="Describe this image.",
+        output="A green square.",
+        rubric="",
+        dimensions=CAPTION_DIMENSIONS,
+        media_path=photo,
+    )
+
+
+def _verdict(correctness, errors="none") -> str:
+    return json.dumps(
+        {"errors": errors, "correctness": correctness, "completeness": 5, "clarity": 5}
+    )
+
+
+def test_the_judge_is_shown_the_picture(monkeypatch, photo):
+    judge = Scripted(_verdict(5))
+
+    _check(_panel(monkeypatch, a=judge), photo)
+
+    [message] = judge.calls[0][0]
+    assert message.content[0]["type"] == "image_url"
+    assert "A green square." in message.content[-1]["text"]
+
+
+def test_one_judge_seeing_a_wrong_detail_vetoes_the_caption(monkeypatch, photo):
+    panel = _panel(
+        monkeypatch, a=Scripted(_verdict(5)), b=Scripted(_verdict(2, "the square is red"))
+    )
+
+    result = _check(panel, photo)
+
+    assert result.overall > 3.5  # the average alone would have let it through
+    assert "the square is red" in result.objections[0]
+
+
+def test_a_crashed_model_process_is_retried_not_scored_zero(monkeypatch, photo):
+    judge = Scripted(ProviderError("unexpected EOF", status_code=-1), _verdict(5))
+
+    result = _check(_panel(monkeypatch, a=judge), photo)
+
+    assert result.scores["correctness"] == 5
+
+
+def test_a_record_is_not_decided_by_part_of_the_panel(monkeypatch, photo):
+    down = Scripted(*[ProviderError(status_code=503)] * 3)
+
+    with pytest.raises(ModelUnavailableError):
+        _check(_panel(monkeypatch, a=Scripted(_verdict(5)), b=down), photo)
+
+
+def test_calls_that_never_reach_a_judge_are_not_a_rejection(monkeypatch, photo):
+    broken = Scripted(TypeError("bad adapter"))
+
+    with pytest.raises(ModelUnavailableError, match="bad adapter"):
+        _check(_panel(monkeypatch, a=broken), photo)
+
+
+def test_a_judge_that_only_babbles_does_reject(monkeypatch, photo):
+    result = _check(_panel(monkeypatch, a=Scripted("lovely picture")), photo)
+
+    assert result.overall == 0

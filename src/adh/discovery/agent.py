@@ -16,6 +16,8 @@ The approval gate and coverage-gap re-discovery live in sibling modules.
 from __future__ import annotations
 
 import json
+import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -47,6 +49,9 @@ if TYPE_CHECKING:
     from adh.channels.media import MediaProvider
 
 
+logger = logging.getLogger(__name__)
+
+
 @runtime_checkable
 class DiscoveryAgent(Protocol):
     """The discovery seam: anything that turns a JobSpec into a FetchPlan.
@@ -67,6 +72,7 @@ class DiscoveryConfig:
 
     queries_per_aspect: int = 4
     max_candidates_per_aspect: int = 8
+    max_media_hits_per_query: int = 20  # one page of the smallest media API
     dataset_shape_threshold: float = 0.35  # reuse a dataset only if it plausibly matches
     web_shape_threshold: float = 0.15  # crawl when no dataset, lower bar
     media_shape_threshold: float = 0.15  # stock clips: same low bar as crawling
@@ -280,7 +286,7 @@ class SourceDiscoveryAgent:
         #    failure mode).
         if is_media_modality(spec.modality) and SourceChannel.MEDIA in channels:
             if self.media_provider is not None:
-                media = self._media_for(aspect, draft, spec, exclude, planned_queries)
+                media = self._media_for(aspect, spec, exclude, planned_queries)
                 passing = [
                     s
                     for s in media
@@ -383,37 +389,76 @@ class SourceDiscoveryAgent:
     def _media_for(
         self,
         aspect: Aspect,
-        draft: AspectDraft,
         spec: JobSpec,
         exclude: set[str],
         queries: tuple[str, ...],
     ) -> list[RankedSource]:
-        """Media-asset candidates; locator = search query (the channel re-searches)."""
+        """One candidate per query that finds usable assets; its locator is the query.
+
+        The channel repeats the search and picks the assets itself, so a query is the unit
+        worth ranking and approving. Whether each picture shows the aspect is decided
+        later, by the model that captions it; a title cannot tell.
+        """
         assert self.media_provider is not None  # guarded by the routing branch
+        from adh.channels.media.composite import provider_for
+
+        provider = provider_for(self.media_provider, spec)
         wanted = resolved_media_types(spec.modality, constraints=spec.discovery.constraints)
         out: list[RankedSource] = []
-        seen_ids: set[str] = set()
-        for query in queries:
-            for hit in self.media_provider.search(
+        for query in dict.fromkeys(q.strip() for q in queries if q.strip()):
+            source_id = f"{aspect.aspect_id}:media:{'-'.join(query.lower().split())}"
+            if query in exclude:
+                continue
+            hits = provider.search(
                 query,
-                limit=self.config.max_candidates_per_aspect,
+                limit=self.config.max_media_hits_per_query,
                 media_types=tuple(sorted(wanted)),
-            ):
-                if hit.media_id in seen_ids or hit.page_url in exclude:
-                    continue
-                seen_ids.add(hit.media_id)
-                snippet = f"{hit.title} {', '.join(hit.tags)}".strip()
-                cand = CandidateSource(
-                    source_id=f"{aspect.aspect_id}:media:{hit.media_id}",
-                    channel=SourceChannel.MEDIA,
-                    locator=query,
-                    title=hit.title,
-                    aspect_id=aspect.aspect_id,
-                    snippet=snippet,
-                    license=hit.license,
-                    discovered_via=query,
-                )
-                out.append(self._evaluate(cand, draft, spec, snippet))
+            )
+            usable = [hit for hit in hits if license_ok(hit.license, spec)]
+            if not usable:
+                if hits:
+                    found = sorted({normalize_license(hit.license) for hit in hits})
+                    logger.warning(
+                        "%r finds media, but only under %s; the spec allows %s",
+                        query,
+                        ", ".join(found),
+                        ", ".join(spec.allowed_licenses),
+                    )
+                continue
+            share = len(usable) / len(hits)
+            licenses = Counter(normalize_license(hit.license) for hit in usable)
+            examples = ", ".join(hit.title for hit in usable[:3] if hit.title)
+            cand = CandidateSource(
+                source_id=source_id,
+                channel=SourceChannel.MEDIA,
+                locator=query,
+                title=f"{len(usable)} asset(s) for “{query}”",
+                aspect_id=aspect.aspect_id,
+                snippet=examples,
+                license=licenses.most_common(1)[0][0],
+                discovered_via=query,
+            )
+            score = score_candidate(
+                shape_match=1.0,
+                quality=share,
+                est_yield=len(usable),
+                channel=SourceChannel.MEDIA,
+                license_ok=True,
+                freshness_ok=True,
+                config=self.config,
+            )
+            evaluation = SourceEvaluation(
+                source_id=source_id,
+                shape_match=1.0,
+                quality=share,
+                license_ok=True,
+                freshness_ok=True,
+                estimated_yield=len(usable),
+                score=round(score, 4),
+                notes=f"{len(usable)} of {len(hits)} hits have a usable licence: "
+                + ", ".join(f"{name} ×{n}" for name, n in licenses.most_common()),
+            )
+            out.append(RankedSource(candidate=cand, evaluation=evaluation))
         return out
 
     # ------------------------------------------------------------------ eval

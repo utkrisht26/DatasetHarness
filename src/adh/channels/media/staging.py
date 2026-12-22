@@ -114,6 +114,27 @@ class MediaStagingStore:
             return {}
         return json.loads(sidecars[0].read_text())
 
+    def write_meta(self, clip: StagedClip, meta: dict) -> None:
+        """Replace the sidecar of a clip that is already staged."""
+        clip.path.with_name(f"{clip.path.name}.meta.json").write_text(json.dumps(meta, indent=2))
+
+    def staged_by_media_id(self, job_id: str) -> dict[str, StagedClip]:
+        """Assets already on disk, by the id their source gave them.
+
+        Lets acquisition reuse a file instead of downloading it again, including one left
+        by a run that was killed before it could record it anywhere else.
+        """
+        out: dict[str, StagedClip] = {}
+        for sidecar in sorted((self.root / job_id).glob("*.meta.json")):
+            clip = sidecar.with_name(sidecar.name.removesuffix(".meta.json"))
+            try:
+                media_id = json.loads(sidecar.read_text(encoding="utf-8")).get("media_id")
+            except (OSError, json.JSONDecodeError):
+                continue  # half-written sidecar: the asset is simply fetched again
+            if media_id and clip.is_file():
+                out[str(media_id)] = StagedClip(clip, clip.stem, clip.stat().st_size)
+        return out
+
     # --------------------------------------------------------------- internal
     def _usage(self) -> int:
         return sum(
