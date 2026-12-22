@@ -388,6 +388,10 @@ class SeedEngine:
                 rng=random.Random(f"{seed_value}:{h.aspect_id}:{_next_ordinal(h.aspect_id)}"),
             )
             units.setdefault(h.aspect_id, []).extend(strategy.expand(ctx))
+        if spec is not None and SourceChannel.SYNTHESIS not in spec.discovery.channels:
+            # The spec wants records grounded in sources: a topic nothing was found for
+            # gets none, instead of ones written from the model's memory.
+            aspects = tuple(a for a in aspects if a.aspect_id in units)
         for a in aspects:
             if a.aspect_id not in units:
                 ctx = self._ctx_for_aspect(

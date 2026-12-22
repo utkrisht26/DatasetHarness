@@ -235,7 +235,7 @@ def test_hf_layout_matches_mediaref_path_convention(tmp_path):
     result = hf_layout([_record()], out, tmp_path / "media_staging")
 
     expected = out / "media" / f"{SHA}.mp4"
-    assert result.files == (expected,)
+    assert result.files == (expected, out / "media" / "metadata.jsonl")
     assert result.paths_by_sha == {SHA: f"media/{SHA}.mp4"}
     assert expected.exists()
     assert expected.read_bytes() == CLIP_BYTES

@@ -1,0 +1,51 @@
+# Image + caption pairs with no API key: every model runs on this machine.
+#
+#   ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
+#   uv sync --extra media --extra agents --extra deliver
+#   uv run adh doctor examples/local_images.yaml
+#   uv run adh make examples/local_images.yaml
+#
+# Pictures come from Open Images and Wikimedia Commons, neither of which needs a key. One
+# vision model looks at each picture and writes its caption; two models from different makers
+# look at the picture again and check it. If either one finds a wrong statement, the caption
+# is dropped. Run the same command again after an interruption and it continues.
+
+name:              "local-images"
+description:       "Everyday scenes in cities and nature, for training an image captioner."
+motivation:        "Captions that describe what is in the picture, written and checked locally."
+intended_uses:     ["image-captioning supervised fine-tuning"]
+out_of_scope_uses: ["safety evaluation", "factual benchmark"]
+
+verifiability_tier: 3
+task_categories:   ["image-captioning"]
+languages:         ["en"]
+modality:          "image"
+target_size:       { records: 6 }        # start small; raise it and run again to continue
+record_schema_ref: "./schemas/image_caption_record.schema.json"
+
+discovery:
+  mode:           "auto"
+  approval_gate:  false                  # true: show the searches and ask before downloading
+  channels:       ["media"]
+
+# Open Images photos are CC BY 2.0. Each record keeps its own licence and credit line.
+allowed_licenses:  ["CC-BY-2.0", "CC-BY-3.0", "CC-BY-4.0", "CC0-1.0", "public-domain"]
+output_license:    "CC-BY-4.0"
+
+generator_models:  ["ollama:qwen3-vl:4b-instruct"]
+judge_config:
+  models:          ["ollama:gemma3:4b", "ollama:qwen3-vl:4b-instruct"]
+  min_score:       3.5
+
+dedup_policy:      { method: "exact", scope: "per-shard" }
+output_format:     "parquet"
+splits:            { train: 1.0 }
+delivery_layout:   "hf"
+emit_datasheet:    true
+
+limits:
+  max_pages_scraped: 5000
+  max_llm_tokens:    50000000            # local tokens cost nothing; this only stops runaways
+  max_storage_mb:    5000
+  max_runtime_seconds: 86400
+  max_cost_usd:      1

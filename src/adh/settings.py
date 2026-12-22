@@ -31,6 +31,10 @@ OLLAMA_NUM_CTX_ENV = "ADH_OLLAMA_NUM_CTX"
 DISCOVERY_AGENT_ENV = "ADH_DISCOVERY_AGENT"
 
 DEFAULT_DISCOVERY_MODEL = "openai:gpt-4o-mini"
+# What `--local` uses: two small vision models from different makers, so one can check the
+# other's captions. Together they are a 7 GB download and run on a machine with 16 GB.
+LOCAL_WRITER = "ollama:qwen3-vl:4b-instruct"
+LOCAL_JUDGES = ("ollama:gemma3:4b", "ollama:qwen3-vl:4b-instruct")
 DEFAULT_LOG_LEVEL = "INFO"
 # Context window requested from a local Ollama model. Its own default (~4096) silently
 # drops the start of a longer prompt.
@@ -185,6 +189,21 @@ class Settings(BaseModel):
 def get_settings(environ: Mapping[str, str] | None = None) -> Settings:
     """Return a fresh settings snapshot so tests and long-lived hosts stay predictable."""
     return Settings.from_env(environ)
+
+
+def use_local_models() -> None:
+    """Point every role at the default local models, for this process only.
+
+    A role that already names local models through its variable keeps them.
+    """
+    for name, models in (
+        (DISCOVERY_MODEL_ENV, (LOCAL_WRITER,)),
+        (GENERATOR_MODELS_ENV, (LOCAL_WRITER,)),
+        (JUDGE_MODELS_ENV, LOCAL_JUDGES),
+    ):
+        chosen = env_model_list(name)
+        if not chosen or not all(m.startswith("ollama:") for m in chosen):
+            os.environ[name] = ",".join(models)
 
 
 def load_dotenv_file(path: str | Path | None = None, *, override: bool = False) -> bool:

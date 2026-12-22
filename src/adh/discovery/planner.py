@@ -126,6 +126,7 @@ class ModelPlanner:
             medium=modality.strip().lower() if media else None,
             queries=_MEDIA_QUERIES,
         )
+        logger.info("%s plans the search (a local model may need a minute)", self.model_id)
         try:
             plan = self._ask(prompt, plan_type, max_tokens=_TOKENS_PER_ASPECT * max_aspects + 60)
         except BadReplyError as exc:

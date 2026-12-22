@@ -64,7 +64,7 @@ from adh.delivery import (
     write_dataset,
 )
 from adh.generation.media_packager import package_asset
-from adh.llm import ModelUnavailableError, Outage, UsageTracker
+from adh.llm import ModelUnavailableError, Outage, TokenUsage, UsageTracker
 from adh.verification import JudgePanel, VerificationRouter, Verdict, build_judge
 
 from .limits import CircuitBreaker, RunMetrics
@@ -182,6 +182,7 @@ def run_engine_b(
 
     # ---- durable state + prior verified candidates ----
     state = _load_bstate(work, job_id, resume)
+    state.meter(usage)
     kept: list[tuple[Candidate, Verdict]] = _load_verified(verified_path) if resume else []
     progress = _TargetProgress(spec, aspects, target)
     for cand, _ in kept:
@@ -212,7 +213,6 @@ def run_engine_b(
         state=state,
         kept=kept,
         verified_path=verified_path,
-        usage=usage,
         breaker=breaker,
         work=work,
         clock_seconds=clock_seconds,
@@ -253,7 +253,7 @@ def run_engine_b(
     if len(records) < target:
         notes.append(f"short of target: {len(records)}/{target} record(s) ({exit_reason})")
 
-    metrics = _metrics_now(state.base_metrics, usage)
+    metrics = state.metrics
 
     # ---- deliver: shards + manifest + documentation-as-byproduct ----
     # media_staging holds the content-addressed clips Engine A downloaded; layouts
@@ -336,7 +336,6 @@ def _generate_and_verify(
     state,
     kept,
     verified_path,
-    usage,
     breaker,
     work,
     clock_seconds,
@@ -373,7 +372,7 @@ def _generate_and_verify(
                 state,
                 f"target reached; generating only for thin aspect(s): {', '.join(thin)}",
             )
-        metrics = _metrics_now(state.base_metrics, usage)
+        metrics = state.metrics
         trip = breaker.check(
             metrics,
             storage_mb=_storage_mb(store, seed.job_id),
@@ -632,12 +631,25 @@ class _BState:
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     notes: list[str] = field(default_factory=list)
     outage: str = ""  # why this build stopped early; not carried into the next one
+    _usage: UsageTracker = field(default_factory=UsageTracker, repr=False)
+    _already: TokenUsage = field(default_factory=TokenUsage, repr=False)
+
+    def meter(self, usage: UsageTracker) -> None:
+        """Count what ``usage`` records from now on; it may already hold earlier builds."""
+        self._usage, self._already = usage, usage.total
+
+    @property
+    def metrics(self) -> RunMetrics:
+        """All spend so far. Saved with every seed, so a resume keeps its spending limits."""
+        now, before = self._usage.total, self._already
+        cost = None if now.cost_usd is None else now.cost_usd - (before.cost_usd or 0.0)
+        return self.base_metrics.add_tokens(now.total_tokens - before.total_tokens).add_cost(cost)
 
     def to_dict(self) -> dict:
         return {
             "job_id": self.job_id,
             "completed_seed_ids": sorted(self.completed_seed_ids),
-            "metrics": self.base_metrics.to_dict(),
+            "metrics": self.metrics.to_dict(),
             "counters": dict(self.counters),
             "notes": self.notes,
         }
@@ -763,11 +775,6 @@ def _target_records(spec: JobSpec) -> int:
     if spec.target_size.tokens:
         return max(1, spec.target_size.tokens // 512)
     return 0
-
-
-def _metrics_now(base: RunMetrics, usage: UsageTracker) -> RunMetrics:
-    total = usage.total
-    return base.add_tokens(total.total_tokens).add_cost(total.cost_usd)
 
 
 def _storage_mb(store: CorpusStore, job_id: str) -> float:

@@ -150,6 +150,17 @@ def write_dataset(
                 media_records, out, Path(staged_media_root)
             )
             files.extend(layout_out.files)
+            shipped = set(layout_out.paths_by_sha.values())
+            for path in layout_out.files:
+                name = path.relative_to(out).as_posix()
+                if name not in shipped:  # e.g. the captions file a trainer reads
+                    asset_rows.append(
+                        {
+                            "kind": "layout",
+                            "path": name,
+                            "sha256": sha256_hex(path.read_bytes()),
+                        }
+                    )
             by_sha: dict[str, list[Record]] = {}
             for r in media_records:
                 assert r.media is not None
@@ -216,7 +227,7 @@ def _manifest_paths(manifest_path: Path) -> set[str]:
             row = json.loads(line)
         except ValueError:
             continue  # cleanup is best-effort; a torn line just isn't cleaned
-        if isinstance(row, dict) and row.get("kind") in {"shard", "asset"}:
+        if isinstance(row, dict) and row.get("kind") in {"shard", "asset", "layout"}:
             path = row.get("path")
             if isinstance(path, str) and path:
                 paths.add(path)

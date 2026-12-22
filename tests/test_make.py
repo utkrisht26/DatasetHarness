@@ -1,0 +1,337 @@
+"""``adh make``: from a spec to the number of records asked for, or an honest stop."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+import pytest
+
+from adh.channels.media import InMemoryMediaProvider, MediaChannel, MediaHit
+from adh.contract import JobSpecError, SourceChannel, spec_base_dir
+from adh.discovery.models import FetchPlan
+from adh.orchestration import make_dataset
+from tests.test_caption_pipeline import (
+    COLOURS,
+    REPO,
+    _Agent,
+    _colour,
+    _picture,
+    _spec,
+    eyes,  # noqa: F401 - the scripted vision models, as a fixture
+)
+
+
+class Library(InMemoryMediaProvider):
+    """Six pictures found by "wall"; two more only by a query nobody planned."""
+
+    def __init__(self, colours=COLOURS):
+        super().__init__(
+            hits=[
+                MediaHit(
+                    media_id=colour,
+                    page_url=f"https://x.example/{colour}",
+                    download_url=f"https://x.example/{colour}.png",
+                    title="wall",
+                    license="CC-BY-2.0",
+                    attribution="A. Person",
+                    media_type="image",
+                    content=_picture(colour),
+                )
+                for colour in colours
+            ],
+            supported_media_types=frozenset({"image"}),
+        )
+
+
+class Agent(_Agent):
+    def __init__(self):
+        self.discovered = self.rediscovered = 0
+
+    def discover(self, spec, work_dir):
+        self.discovered += 1
+        return super().discover(spec, work_dir)
+
+    def rediscover(self, spec, aspect, *, existing):
+        self.rediscovered += 1
+        return existing
+
+
+def _make(tmp_path, records, *, agent=None, library=None, **kwargs):
+    channel = MediaChannel(provider=library or Library())
+    spec = kwargs.pop("spec", None) or _spec(records)
+    return make_dataset(
+        spec,
+        work_dir=tmp_path,
+        agent=agent or Agent(),
+        channels={SourceChannel.MEDIA: channel},
+        schema_base_dir=REPO,
+        **kwargs,
+    )
+
+
+def test_a_clean_run_delivers_the_target_exactly(eyes, tmp_path):  # noqa: F811
+    result = _make(tmp_path, 2)
+
+    assert (result.outcome, result.records, result.rounds) == ("complete", 2, 0)
+    assert len(list((tmp_path / "dataset" / "media").glob("*.png"))) == 2
+
+
+def test_rejections_are_made_up_for_with_further_pictures(eyes, tmp_path):  # noqa: F811
+    eyes.off_topic = {"red", "green"}
+    eyes.lies = {"blue": "black"}  # the first three pictures all fail
+
+    result = _make(tmp_path, 1)
+
+    assert result.outcome == "complete" and result.rounds >= 1
+    assert _colour(result.build.records[0]) not in {"red", "green", "black"}
+
+
+def test_running_out_of_pictures_is_reported_as_short(eyes, tmp_path):  # noqa: F811
+    eyes.off_topic = set(COLOURS[:4])
+    agent = Agent()
+
+    result = _make(tmp_path, 4, agent=agent)
+
+    assert (result.outcome, result.records) == ("short", 2)
+    assert "no further assets" in result.reason
+    assert agent.rediscovered == 1  # it did try other searches first
+
+
+def test_an_outage_pauses_and_the_same_command_finishes(eyes, tmp_path):  # noqa: F811
+    eyes.captioner_down_after = 1
+    agent = Agent()
+    paused = _make(tmp_path, 3, agent=agent)
+    assert (paused.outcome, paused.records) == ("paused", 1)
+
+    eyes.captioner_down_after = None
+    done = _make(tmp_path, 3, agent=agent)
+
+    assert (done.outcome, done.records) == ("complete", 3)
+    assert agent.discovered == 1  # the plan was kept
+    assert len(eyes.captioned) == 3  # and so was the finished caption
+
+
+def test_a_larger_target_continues_the_same_run(eyes, tmp_path):  # noqa: F811
+    _make(tmp_path, 1)
+
+    result = _make(tmp_path, 4)
+
+    assert (result.outcome, result.records) == ("complete", 4)
+    assert len(eyes.captioned) == 4
+
+
+def test_a_different_question_needs_a_fresh_start(eyes, tmp_path):  # noqa: F811
+    _make(tmp_path, 1)
+    other = _spec(1).model_copy(update={"description": "pictures of boats"})
+
+    with pytest.raises(JobSpecError, match="different description.*--fresh"):
+        _make(tmp_path, 1, spec=other)
+    assert _make(tmp_path, 1, spec=other, fresh=True).outcome == "complete"
+
+
+def test_declined_sources_stay_declined_after_a_restart(eyes, tmp_path):  # noqa: F811
+    from adh.discovery.approval import ApprovalDecision, CallbackApprover
+
+    asked: list[FetchPlan] = []
+
+    def decline(plan):
+        asked.append(plan)
+        return ApprovalDecision(frozenset(), approve_synthesis=False)
+
+    for _ in range(2):
+        result = _make(tmp_path, 1, approver=CallbackApprover(decline))
+        assert result.outcome == "no_sources"
+    assert len(asked) == 1
+
+
+def test_nothing_found_is_not_a_dataset(eyes, tmp_path):  # noqa: F811
+    class Lost(Agent):
+        def discover(self, spec, work_dir):
+            return replace(super().discover(spec, work_dir), sources=())
+
+    result = _make(tmp_path, 1, agent=Lost())
+
+    assert (result.outcome, result.records) == ("no_sources", 0)
+
+
+def test_spending_survives_a_resume(tmp_path):
+    from adh.llm import TokenUsage, UsageTracker
+    from adh.orchestration.engine_b import _BState, _load_bstate, _save_bstate
+
+    shared = UsageTracker()
+    shared.add(TokenUsage(100, 0))  # an earlier phase, counted elsewhere
+    state = _BState("job")
+    state.meter(shared)
+    shared.add(TokenUsage(7, 3))
+    _save_bstate(tmp_path, state)
+
+    resumed = _load_bstate(tmp_path, "job", resume=True)
+    resumed.meter(shared)
+    shared.add(TokenUsage(5, 0))
+
+    assert resumed.metrics.llm_tokens == 15
+
+
+# ------------------------------------------------------------------- where paths start
+def test_the_schema_is_found_from_any_depth(tmp_path):
+    (tmp_path / "schemas").mkdir()
+    (tmp_path / "schemas" / "image_caption_record.schema.json").write_text("{}")
+    deep = tmp_path / "jobs" / "2026" / "may"
+    deep.mkdir(parents=True)
+
+    for folder in (tmp_path, tmp_path / "jobs", deep):
+        assert spec_base_dir(folder / "spec.yaml", _spec(1)) == tmp_path
+
+
+# ------------------------------------------------------------------- the command line
+def _yaml(tmp_path, **over):
+    data = _spec(2).model_dump(mode="json", exclude_none=True) | over
+    data["record_schema_ref"] = str(REPO / "schemas" / "image_caption_record.schema.json")
+    path = tmp_path / "spec.yaml"
+    path.write_text(json.dumps(data))  # JSON is YAML
+    return path
+
+
+@pytest.fixture
+def cli(monkeypatch, tmp_path):
+    from adh import cli
+
+    for name in ("ADH_GENERATOR_MODELS", "ADH_JUDGE_MODELS", "ADH_DISCOVERY_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cli, "load_dotenv_file", lambda: False)
+    monkeypatch.setattr(cli, "live_agent_factory", lambda model: lambda usage: Agent())
+    monkeypatch.setattr(
+        cli,
+        "live_channels",
+        lambda: {SourceChannel.MEDIA: MediaChannel(provider=Library())},
+    )
+    return cli
+
+
+def _ready(monkeypatch, cli):
+    monkeypatch.setattr(cli, "check_job", lambda spec, roles: [])
+
+
+def test_exit_codes_tell_done_short_and_paused_apart(eyes, cli, monkeypatch, tmp_path):  # noqa: F811
+    _ready(monkeypatch, cli)
+    spec = str(_yaml(tmp_path))
+
+    assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "a")]) == 0
+    eyes.off_topic = set(COLOURS[1:])
+    assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "b")]) == 3
+    eyes.judge_down = True
+    eyes.off_topic = set()
+    assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "c")]) == 4
+
+
+def test_nothing_starts_when_a_model_is_missing(cli, monkeypatch, tmp_path, capsys):
+    from adh.preflight import Check
+
+    monkeypatch.setattr(
+        cli,
+        "check_job",
+        lambda spec, roles: [
+            Check("ollama:x", False, "not downloaded", "ollama pull x"),
+        ],
+    )
+
+    spec = str(_yaml(tmp_path))
+    assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "w")]) == 1
+    assert "ollama pull x" in capsys.readouterr().err
+    assert not (tmp_path / "w").exists()
+
+
+def test_approval_is_not_assumed_without_a_terminal(cli, monkeypatch, tmp_path, capsys):
+    _ready(monkeypatch, cli)
+    monkeypatch.setattr("sys.stdin", open("/dev/null"))
+
+    assert cli.main(["make", str(_yaml(tmp_path)), "--work-dir", str(tmp_path / "w")]) == 1
+    assert "--yes" in capsys.readouterr().err
+
+
+def test_a_broken_spec_is_explained_without_a_traceback(cli, tmp_path, capsys):
+    path = _yaml(tmp_path, verifiability_tier=9)
+
+    assert cli.main(["make", str(path)]) == 1
+    assert "verifiability_tier" in capsys.readouterr().err
+
+
+def test_local_points_every_role_at_this_machine(monkeypatch):
+    from adh.settings import get_settings, use_local_models
+
+    monkeypatch.setenv("ADH_GENERATOR_MODELS", "ollama:llava:13b")  # a local choice stays
+    monkeypatch.setenv("ADH_JUDGE_MODELS", "openai:gpt-5-mini")
+    monkeypatch.setenv("ADH_DISCOVERY_MODEL", "")
+    use_local_models()
+
+    settings = get_settings()
+    assert settings.generator_models == ("ollama:llava:13b",)
+    assert all(m.startswith("ollama:") for m in settings.judge_models)
+    assert settings.discovery_model.startswith("ollama:")
+
+
+# ------------------------------------------------------------------------- preflight
+@pytest.fixture
+def ollama_server(monkeypatch):
+    """An Ollama with a model that sees and one that does not."""
+    from types import SimpleNamespace
+
+    import ollama
+
+    class Client:
+        def __init__(self, **_):
+            pass
+
+        def list(self):
+            names = ("sees:4b", "blind:latest")
+            return SimpleNamespace(models=[SimpleNamespace(model=n, size=10**9) for n in names])
+
+        def show(self, name):
+            sees = ["completion", "vision"] if name.startswith("sees") else ["completion"]
+            return SimpleNamespace(capabilities=sees)
+
+    monkeypatch.setattr(ollama, "Client", Client)
+    return Client
+
+
+def _checks(planner, writers, judges, *, media):
+    from adh.preflight import ModelRoles, check_models
+
+    found = check_models(ModelRoles(planner, writers, judges), media=media)
+    return {c.name: c for c in found}
+
+
+def test_preflight_names_the_download_command(ollama_server):
+    checks = _checks(None, ("ollama:absent:4b",), (), media=False)
+
+    assert checks["ollama:absent:4b"].remedy == "ollama pull absent:4b"
+
+
+def test_preflight_wants_eyes_only_where_they_are_needed(ollama_server):
+    as_judge = _checks(None, ("ollama:sees:4b",), ("ollama:blind",), media=True)
+    as_planner = _checks("ollama:blind", ("ollama:sees:4b",), (), media=True)
+
+    assert not as_judge["ollama:blind"].ok and "images" in as_judge["ollama:blind"].detail
+    assert as_planner["ollama:blind"].ok
+    assert _checks(None, ("ollama:blind",), (), media=False)["ollama:blind"].ok
+
+
+def test_preflight_says_when_the_server_is_down(ollama_server, monkeypatch):
+    def refuse(self):
+        raise ConnectionError("refused")
+
+    monkeypatch.setattr(ollama_server, "list", refuse)
+
+    [check] = [c for c in _checks(None, ("ollama:sees:4b",), (), media=False).values()]
+    assert not check.ok and "ollama serve" in check.remedy
+
+
+def test_a_text_job_without_a_writer_is_refused():
+    from adh.preflight import ModelRoles, check_job
+
+    spec = _spec(1).model_copy(update={"modality": "text"})
+
+    fatal = [c for c in check_job(spec, ModelRoles(None, (), ())) if c.fatal and not c.ok]
+    assert [c.name for c in fatal] == ["writer model"]
+    assert "--local" in fatal[0].remedy

@@ -258,3 +258,29 @@ def test_a_judge_outage_is_not_a_rejection(eyes, acquired):
 
     eyes.judge_down = False
     assert _build(spec, work).n_records == 3
+
+
+def test_the_media_folder_pairs_every_file_with_its_caption(eyes, acquired):
+    """What Hugging Face's imagefolder loader and most trainers read."""
+    result = _build(*acquired(3))
+
+    media = result.dataset_dir / "media"
+    rows = [json.loads(line) for line in (media / "metadata.jsonl").read_text().splitlines()]
+    assert {r["text"] for r in rows} == {r.output for r in result.records}
+    assert all((media / r["file_name"]).is_file() for r in rows)
+    assert {r["license"] for r in rows} == {"CC-BY-2.0"}
+    assert (
+        'load_dataset("imagefolder", data_dir="media")'
+        in (result.dataset_dir / "README.md").read_text()
+    )
+
+
+def test_publishing_includes_the_captions_file(eyes, acquired):
+    from adh.delivery.publish import publish_dataset
+
+    result = _build(*acquired(2))
+
+    planned = publish_dataset(
+        result.dataset_dir, repo_id="me/x", license="CC-BY-4.0", private=True, dry_run=True
+    )
+    assert "media/metadata.jsonl" in {f.repo_path for f in planned.uploads}

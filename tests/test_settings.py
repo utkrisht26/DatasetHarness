@@ -79,7 +79,23 @@ def test_cli_uses_configured_discovery_model_for_every_discovery_command(
 ) -> None:
     monkeypatch.setenv("ADH_DISCOVERY_MODEL", "anthropic:configured")
     parser = cli.build_parser()
+    spec = cli.load_job_spec("examples/local_qa.yaml")
 
-    for command in ("discover", "run", "loop", "serve"):
-        args = parser.parse_args([command, "spec.yaml"] if command != "serve" else [command])
-        assert args.discovery_model == "anthropic:configured"
+    for command in ("discover", "run", "loop", "make", "doctor"):
+        args = parser.parse_args([command, "examples/local_qa.yaml"])
+        assert cli._discovery_model_from_args(args, spec) == "anthropic:configured"
+        args = parser.parse_args([command, "examples/local_qa.yaml", "--discovery-model", "x:y"])
+        assert cli._discovery_model_from_args(args, spec) == "x:y"
+
+
+def test_one_configured_model_is_enough(monkeypatch) -> None:
+    """The writer plans too; a second provider's key is not needed for that."""
+    monkeypatch.delenv("ADH_DISCOVERY_MODEL", raising=False)
+    monkeypatch.delenv("ADH_GENERATOR_MODELS", raising=False)
+    args = cli.build_parser().parse_args(["make", "examples/local_qa.yaml"])
+    spec = cli.load_job_spec(args.spec)
+
+    assert cli._discovery_model_from_args(args, spec) == spec.generator_models[0]
+
+    monkeypatch.setenv("ADH_GENERATOR_MODELS", "openai:mine,openai:bigger")
+    assert cli._discovery_model_from_args(args, spec) == "openai:mine"
