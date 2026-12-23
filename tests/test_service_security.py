@@ -106,6 +106,7 @@ def test_cli_refuses_unauthenticated_non_loopback_bind(monkeypatch, tmp_path, ca
         runs_dir=str(tmp_path),
         discovery_model=None,
         no_llm=True,
+        local=False,
         allow_unauthenticated=False,
     )
 

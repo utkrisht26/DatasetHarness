@@ -16,6 +16,7 @@ from .evals import (
     evaluate_dataset,
 )
 from .publish import (
+    DEFAULT_COMMIT_MESSAGE,
     HubClient,
     HfApiHubClient,
     PublishFile,
@@ -42,6 +43,7 @@ __all__ = [
     "NotPublishableError",
     # 4.3 publishing
     "publish_dataset",
+    "DEFAULT_COMMIT_MESSAGE",
     "PublishResult",
     "PublishFile",
     "PublishRefusedError",

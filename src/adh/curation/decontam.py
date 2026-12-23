@@ -84,9 +84,7 @@ class Decontaminator:
             paraphrase_ngram=paraphrase_ngram,
         )
         for ref in paths:
-            p = Path(ref)
-            if not p.is_absolute() and base_dir is not None:
-                p = base_dir / p
+            p = Path(base_dir or "", ref)
             if not p.exists():
                 logger.warning("decontaminate_against path missing: %s", ref)
                 continue

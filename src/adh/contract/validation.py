@@ -75,11 +75,7 @@ def spec_base_dir(spec_path: str | Path, spec: JobSpec) -> Path:
 
 def load_record_schema(record_schema_ref: str, *, base_dir: Path | None = None) -> dict:
     """Load and parse the JSON Schema referenced by ``record_schema_ref``."""
-    path = Path(record_schema_ref)
-    if not path.is_absolute() and base_dir is not None:
-        path = base_dir / path
-    text = path.read_text(encoding="utf-8")
-    return json.loads(text)
+    return json.loads(Path(base_dir or "", record_schema_ref).read_text(encoding="utf-8"))
 
 
 def get_verifier_hook(schema: dict) -> dict | None:
@@ -160,10 +156,7 @@ def check_job_spec(spec: JobSpec, *, base_dir: Path | None = None) -> Validation
         )
 
     for ref in spec.decontaminate_against:
-        p = Path(ref)
-        if not p.is_absolute() and base_dir is not None:
-            p = base_dir / p
-        if not p.exists():
+        if not Path(base_dir or "", ref).exists():
             report.warnings.append(
                 f"decontaminate_against path does not exist yet: {ref} "
                 "(must be present before any eval split is emitted)"

@@ -42,6 +42,7 @@ from adh.llm import UsageTracker
 from adh.orchestration import RunRecord, RunStatus, RunStore, plan_run, resume_run, run_engine_b
 from adh.orchestration.run_store import RUN_ID_PATTERN
 from adh.orchestration.state import load_state, save_state
+from adh.runtime import close_channels
 from adh.verification import JudgePanel
 
 logger = logging.getLogger(__name__)
@@ -212,10 +213,7 @@ class RunsService:
 
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
-        for channel in self._channels.values():
-            close = getattr(channel, "close", None)
-            if callable(close):
-                close()
+        close_channels(self._channels)
 
     # ------------------------------------------------------------------ workers
     def _plan(self, run_id: str) -> None:

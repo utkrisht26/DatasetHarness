@@ -180,12 +180,9 @@ class VerificationRouter:
         """The rubric file's text. A missing file raises: grading by other criteria than
         the ones the spec names would go unnoticed."""
         cfg = self.spec.judge_config
-        ref = getattr(cfg, "rubric_ref", None) if cfg else None
-        if not ref:
+        if not cfg or not cfg.rubric_ref:
             return ""
-        path = Path(ref)
-        if not path.is_absolute() and self.base_dir is not None:
-            path = self.base_dir / path
+        path = Path(self.base_dir or "", cfg.rubric_ref)
         try:
             return path.read_text(encoding="utf-8")
         except OSError as exc:

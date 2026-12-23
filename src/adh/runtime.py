@@ -225,6 +225,13 @@ def live_channels(wanted: Collection[SourceChannel] | None = None) -> dict:
     return channels
 
 
+def close_channels(channels: dict) -> None:
+    """Close what :func:`live_channels` opened (the web channel owns a browser)."""
+    for channel in channels.values():
+        if callable(close := getattr(channel, "close", None)):
+            close()
+
+
 def _wire_web(channels: dict) -> None:
     from adh.contract import SourceChannel
 

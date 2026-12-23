@@ -313,7 +313,9 @@ def run_engine_b(
 
     # ---- offline quality card (§4.2): markdown beside the shards + into the summary
     quality = evaluate_dataset(
-        dataset_dir, schema=schema, references=_decontam_references(spec, schema_base_dir)
+        dataset_dir,
+        schema=schema,
+        references=[Path(schema_base_dir or "", ref) for ref in spec.decontaminate_against],
     )
     quality_md_path = dataset_dir / "quality_report.md"
     quality_md_path.write_text(quality.to_markdown(), encoding="utf-8")
@@ -904,17 +906,6 @@ def _counts(state, *, records, duplicates, dead, coverage, pii, metrics) -> dict
         ),
         "thin_aspects": list(coverage.thin_aspects),
     }
-
-
-def _decontam_references(spec: JobSpec, schema_base_dir: Path | None) -> list[Path] | None:
-    """Resolve ``decontaminate_against`` against the spec base dir (same rule as curation)."""
-    out: list[Path] = []
-    for ref in spec.decontaminate_against or []:
-        p = Path(ref)
-        if not p.is_absolute() and schema_base_dir is not None:
-            p = Path(schema_base_dir) / p
-        out.append(p)
-    return out or None
 
 
 def _croissant_files(delivery: DeliveryResult, dataset_dir: Path) -> list[str]:
