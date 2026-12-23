@@ -226,7 +226,7 @@ def run_engine_b(
     if state.outage:
         notes.append(
             f"stopped because a model was unavailable: {state.outage}. Finished records are "
-            "kept; run the same command again to continue"
+            "kept; run the same command again, without --fresh, to continue"
         )
     elif state.left_open:
         notes.append(f"{state.left_open} seed(s) left for a later build: a model did not answer")

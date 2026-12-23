@@ -377,6 +377,20 @@ def test_exit_codes_tell_done_short_and_paused_apart(eyes, cli, monkeypatch, tmp
     assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "c")]) == 4
 
 
+def test_continuing_after_fresh_means_without_it(eyes, cli, monkeypatch, tmp_path, capsys):  # noqa: F811
+    """ "The same command" starts over, and lost the work it was promised to keep."""
+    _ready(monkeypatch, cli)
+    command = ["make", str(_yaml(tmp_path)), "--yes", "--work-dir", str(tmp_path / "w")]
+    eyes.captioner_down_after = 1
+
+    assert cli.main([*command, "--fresh"]) == 4
+    assert "again without --fresh to continue" in capsys.readouterr().out
+    eyes.captioner_down_after = None
+    assert cli.main(command) == 0
+    assert "--fresh" not in capsys.readouterr().out
+    assert len(eyes.captioned) == 2
+
+
 def test_nothing_starts_when_a_model_is_missing(cli, monkeypatch, tmp_path, capsys):
     from adh.preflight import Check
 
