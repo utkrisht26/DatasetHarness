@@ -97,7 +97,10 @@ text and for images with captions, and never ships filler.
 - **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop,
   searches side by side over keyless engines (`search/keyless.py`), nothing asked twice.
 - **Fewer pages, more from each** (`channels/web/passages.py`, `_TextQuota` in `engine_a.py`):
-  DISCOVERYNUMBERS
+  on the same recorded web (`eval/bench_discovery.py`), a job on Rust macros went from 60-125
+  page requests to 11 and from 10-18 useful passages to 33; one on Roman aqueducts from 341
+  requests to 9 and from 23 passages to 32. ("Useful": at least 100 words in paragraphs that use
+  the job's own terms. The old crawls raced, hence the ranges.)
 - `adh make` (`orchestration/make.py`) tops the dataset up until the target is met.
 
 LIVERUNS

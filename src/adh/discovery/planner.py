@@ -141,21 +141,22 @@ class ModelPlanner:
             raise PlanningError(f"{self.model_id} gave no usable research plan: {exc}") from exc
         subject = "" if media else _subject_of(goal, _tidy(plan.subject))
         drafts: dict[str, AspectDraft] = {}
+        searched: set[tuple[str, ...]] = set()
         for aspect in plan.aspects:
             topic = _with_subject(_tidy(aspect.topic), subject, sep=": ")
             asked = (q for q in map(_tidy, aspect.queries) if q)
             queries = tuple(dict.fromkeys(_with_subject(q, subject) for q in asked))
-            if not topic or not queries:
+            if not topic or not queries or _words(queries[0]) in searched:
                 continue
-            drafts.setdefault(
-                topic.lower(),
-                AspectDraft(
-                    topic=topic,
-                    rationale=f"planned by {self.model_id}",
-                    keywords=topic_keywords(" ".join((topic, aspect.keyword or "", queries[0]))),
-                    queries=queries,
-                    name=_tidy(aspect.keyword or ""),
-                ),
+            searched.add(_words(queries[0]))
+            if topic.lower() in drafts:  # two topics by one name: the query tells them apart
+                topic = queries[0]
+            drafts[topic.lower()] = AspectDraft(
+                topic=topic,
+                rationale=f"planned by {self.model_id}",
+                keywords=topic_keywords(" ".join((topic, aspect.keyword or "", queries[0]))),
+                queries=queries,
+                name=_tidy(aspect.keyword or ""),
             )
         if not drafts:
             raise PlanningError(f"{self.model_id} gave a research plan with no topics")
@@ -287,8 +288,7 @@ def _subject_of(goal: str, subject: str) -> str:
     Asked what all of "Python data structures: lists, dicts, sets and tuples" is about, a
     small model said "list operations", and every other topic became one about lists.
     """
-    known = {_stem(word) for word in goal.lower().split()}
-    return subject if all(_stem(word) in known for word in subject.lower().split()) else ""
+    return subject if set(_words(subject)) <= set(_words(goal)) else ""
 
 
 def _with_subject(text: str, subject: str, *, sep: str = " ") -> str:
@@ -297,9 +297,13 @@ def _with_subject(text: str, subject: str, *, sep: str = " ") -> str:
     Small models plan "when to use declarative macros" for a job about Rust, which finds
     pages about every other language.
     """
-    present = {_stem(word) for word in text.lower().split()}
+    present = _words(text)
     missing = [word for word in subject.split() if _stem(word.lower()) not in present]
     return f"{' '.join(missing)}{sep}{text}" if missing and text else text
+
+
+def _words(text: str) -> tuple[str, ...]:
+    return tuple(_stem(word) for word in text.lower().split())
 
 
 def _stem(word: str) -> str:

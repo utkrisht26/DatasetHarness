@@ -1,16 +1,16 @@
 # Question/answer pairs with no API key: every model runs on this machine.
 #
 #   ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
-#   uv sync --extra agents --extra deliver
+#   uv sync --extra web --extra agents --extra deliver
 #   uv run adh make examples/local_qa.yaml
 #
-# The records are written from what the model knows ("synthesis"), which suits stable,
-# widely documented subjects. To ground them in web pages instead, add "web" to
-# discovery.channels and install the extra with `uv sync --extra web`.
+# Each record is written from a passage of an openly licensed web page, and both judges check
+# it against that passage. With "synthesis" in place of "web" the model writes from memory. Leave
+# that to large models: a 4B model gets details wrong, and judges of its size often miss it.
 
 name:              "local-qa"
-description:       "Questions and answers about how everyday Python data structures work: lists, dicts, sets and tuples."
-motivation:        "A small, checkable set to try the whole pipeline without any key."
+description:       "Questions and answers about how Roman aqueducts were planned, built and maintained."
+motivation:        "A small set whose every answer can be checked against its source, made without any key."
 intended_uses:     ["supervised-fine-tuning"]
 out_of_scope_uses: ["safety evaluation", "factual benchmark"]
 
@@ -24,10 +24,10 @@ record_schema_ref: "./schemas/qa_record.schema.json"
 discovery:
   mode:           "auto"
   approval_gate:  false
-  channels:       ["synthesis"]
+  channels:       ["web"]
 
-allowed_licenses:  ["CC-BY-4.0", "CC0-1.0"]
-output_license:    "CC-BY-4.0"
+allowed_licenses:  ["CC-BY-SA-4.0", "CC-BY-4.0", "CC0-1.0"]   # Wikipedia is CC BY-SA
+output_license:    "CC-BY-SA-4.0"
 
 generator_models:  ["ollama:qwen3-vl:4b-instruct"]
 judge_config:

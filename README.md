@@ -100,7 +100,7 @@ disk for the two models and 16 GB of memory.
 ```bash
 ollama pull qwen3-vl:4b-instruct
 ollama pull gemma3:4b
-uv sync --extra media --extra agents --extra deliver
+uv sync --extra media --extra web --extra agents --extra deliver
 ```
 
 ```bash
@@ -109,7 +109,8 @@ uv run adh doctor examples/local_images.yaml   # checks every model and tool the
 
 ```bash
 uv run adh make examples/local_images.yaml     # image + caption pairs
-uv run adh make examples/local_qa.yaml         # question/answer pairs
+uv run adh make examples/local_videos.yaml     # video + caption pairs
+uv run adh make examples/local_qa.yaml         # question/answer pairs from web pages
 ```
 
 `adh make` goes from the spec to a finished dataset: it finds sources, downloads them, writes

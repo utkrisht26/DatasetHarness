@@ -154,6 +154,20 @@ def test_repeated_topics_are_planned_once():
     assert len(planner.decompose(GOAL, max_aspects=4)) == 1
 
 
+def test_two_topics_with_one_name_are_both_kept():
+    # A live plan for a job on aqueducts called both of its topics "Roman aqueducts".
+    building = _aspect("Roman aqueducts", query="Roman aqueducts engineering principles")
+    repair = _aspect("Roman aqueducts", query="Roman aqueducts maintenance techniques")
+    planner = _planner({"subject": "Roman aqueducts", "aspects": [building, repair]})
+
+    drafts = planner.decompose("How Roman aqueducts were built and maintained")
+
+    assert [d.topic for d in drafts] == [
+        "Roman aqueducts",
+        "Roman aqueducts maintenance techniques",
+    ]
+
+
 def test_unusable_plan_is_an_error_not_a_word_split():
     planner = _planner("no idea", "still no idea")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -402,6 +403,20 @@ def test_grounded_prompt_demands_standalone_records_and_offers_skip():
     assert '"skip"' in prompt
     # the old wording made the context the *subject* of the record
     assert "Ground the record ONLY in this source context" not in prompt
+
+
+def test_a_grounded_prompt_lets_the_passage_pick_the_subject():
+    """Given the topic's keywords, a small model asked every passage the same general question."""
+    from adh.generation.prompts import generation_prompt
+
+    seed = replace(_one_seed(), keywords=("kw-one", "kw-two"), avoid=("How long is it?",))
+    grounded = generation_prompt(seed, _spec(tier=2), grounding="Tokio steals tasks.")
+    from_memory = generation_prompt(seed, _spec(tier=2))
+
+    assert "kw-one" not in grounded and "kw-one" in from_memory
+    assert "write only what you are certain of" in from_memory
+    # what is already covered comes after the passage, where a small model still heeds it
+    assert grounded.index("Tokio steals tasks.") < grounded.index("How long is it?")
 
 
 def test_llm_generator_clean_json_needs_no_reask():
