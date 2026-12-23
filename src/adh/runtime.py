@@ -98,6 +98,11 @@ def _find_module(name: str) -> bool:
         return False
 
 
+def _need(module: str, *, extra: str) -> None:
+    if not _find_module(module):
+        raise ImportError(f"install the {extra} extra (`uv sync --extra {extra}`)")
+
+
 def _live_media_providers() -> tuple[list, list[str]]:
     """Every media backend this host can serve, in composite priority order.
 
@@ -108,64 +113,57 @@ def _live_media_providers() -> tuple[list, list[str]]:
     partial matches. Each absence becomes a loud gap entry, never an exception: a partial
     stack beats none.
     """
-    providers: list = []
-    gaps: list[str] = []
-    last_resort: list = []
-    try:
+
+    def open_images(**options):
         from adh.channels.media.openimages import OpenImagesProvider
 
-        if not _find_module("httpx"):
-            raise ImportError("install the media extra (`uv sync --extra media`)")
-        providers.append(OpenImagesProvider())
-        last_resort.append(OpenImagesProvider(loose=True))
-    except Exception as exc:
-        gaps.append(f"media/open-images unavailable: {exc}")
-    try:
+        _need("httpx", extra="media")
+        return OpenImagesProvider(**options)
+
+    def internet_archive():
         from adh.channels.media.internet_archive import InternetArchiveProvider
 
-        if not _find_module("httpx"):
-            raise ImportError("install the media extra (`uv sync --extra media`)")
-        providers.append(InternetArchiveProvider())
-    except Exception as exc:
-        gaps.append(f"media/internet-archive unavailable: {exc}")
-    try:
+        _need("httpx", extra="media")
+        return InternetArchiveProvider()
+
+    def commons():
         from adh.channels.media.commons import CommonsMediaProvider
 
-        if not _find_module("httpx"):
-            raise ImportError("install the media extra (`uv sync --extra media`)")
-        providers.append(CommonsMediaProvider())
-    except Exception as exc:
-        gaps.append(f"media/commons unavailable: {exc}")
-    try:
+        _need("httpx", extra="media")
+        return CommonsMediaProvider()
+
+    def openverse():
         from adh.channels.media.openverse import OpenverseImageProvider
 
-        providers.append(OpenverseImageProvider.from_env())
-    except Exception as exc:
-        gaps.append(f"media/openverse unavailable: {exc}")
-    try:
+        return OpenverseImageProvider.from_env()
+
+    def pexels():
         from adh.channels.media.pexels import PexelsMediaProvider
 
-        providers.append(PexelsMediaProvider.from_env())
-    except Exception as exc:
-        gaps.append(f"media/pexels unavailable: {exc}")
-    try:
+        return PexelsMediaProvider.from_env()
+
+    def direct_web():
         from adh.channels.media.direct_web import DirectWebMediaProvider
         from adh.net.httpfetch import PoliteFetcher
 
-        providers.append(
-            DirectWebMediaProvider(search_provider=_live_search(), fetcher=PoliteFetcher())
-        )
-    except Exception as exc:
-        gaps.append(f"media/direct-web unavailable: {exc}")
-    try:
-        if not _find_module("yt_dlp"):
-            raise ImportError("install the webvideo extra (`uv sync --extra webvideo`)")
+        return DirectWebMediaProvider(search_provider=_live_search(), fetcher=PoliteFetcher())
+
+    def yt_dlp():
         from adh.channels.media.ytdlp import YtDlpMediaProvider
 
-        providers.append(YtDlpMediaProvider())
-    except Exception as exc:
-        gaps.append(f"media/yt-dlp unavailable: {exc}")
-    return [*providers, *last_resort], gaps
+        _need("yt_dlp", extra="webvideo")
+        return YtDlpMediaProvider()
+
+    providers: list = []
+    gaps: list[str] = []
+    for build in (open_images, internet_archive, commons, openverse, pexels, direct_web, yt_dlp):
+        try:
+            providers.append(build())
+        except Exception as exc:
+            gaps.append(f"media/{build.__name__.replace('_', '-')} unavailable: {exc}")
+    if _find_module("httpx"):
+        providers.append(open_images(loose=True))
+    return providers, gaps
 
 
 def live_media_provider():
