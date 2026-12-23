@@ -395,7 +395,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,  # with "*" every site could call this with the user's cookies
         allow_methods=["*"],
         allow_headers=["*"],
     )
