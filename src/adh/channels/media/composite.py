@@ -11,7 +11,10 @@ The MEDIA channel takes exactly one provider object; this makes N of them
   the first provider's hit; sha-dedup remains downstream in the channel.
 * **Delegated downloads** — search records which backend owns each hit.
 * **A source out of quota is dropped for the run** — asking again cannot help, and every
-  further query would log the same failure.
+  further query would log the same failure. The last one that can serve the job is waited for
+  a few minutes first.
+* **Nothing found is told apart from nobody to ask** — with no hits and a source out, the
+  search raises, so that the caller tries again later instead of recording an empty result.
 
 One backend failing is loud (logged warning), never fatal while others serve.
 """
@@ -19,16 +22,19 @@ One backend failing is loud (logged warning), never fatal while others serve.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from adh.contract import JobSpec
+from adh.net import SourceExhaustedError
 
-from ._http import SourceExhaustedError
 from .provider import MediaHit, MediaProvider
 
 logger = logging.getLogger(__name__)
+_PATIENCE_S = 300.0  # how long to wait for the only source left
+_sleep = time.sleep  # indirection so tests can fast-forward the wait
 
 
 def _url_key(url: str) -> str:
@@ -47,7 +53,10 @@ class CompositeMediaProvider:
     """Ordered fan-out wrapper; ``providers[0]`` wins ties and dedupe races."""
 
     providers: list[MediaProvider] = field(default_factory=list)
-    _out_of_quota: set[int] = field(default_factory=set, init=False, repr=False, compare=False)
+    # id of a backend that is out for the run -> why
+    _out_of_quota: dict[int, str] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
     # url-key → backend that produced the hit; repopulated on every search.
     _owner_by_url: dict[str, MediaProvider] = field(
         default_factory=dict, init=False, repr=False, compare=False
@@ -80,16 +89,22 @@ class CompositeMediaProvider:
 
         merged: list[MediaHit] = []
         seen_urls: set[str] = set()
-        for provider in self.providers:
-            capable = frozenset(getattr(provider, "supported_media_types", frozenset()))
-            if wanted is not None and not (capable & wanted):
-                continue  # capability fan-out: don't spend irrelevant backends
+        # capability fan-out: don't spend irrelevant backends
+        capable = [p for p in self.providers if wanted is None or wanted & _types_of(p)]
+        for provider in capable:
             if id(provider) in self._out_of_quota:
                 continue
+            others = [p for p in capable if p is not provider and id(p) not in self._out_of_quota]
             try:
-                hits = provider.search(query, limit=limit, media_types=media_types)
+                hits = _ask(
+                    provider,
+                    patience=0.0 if others else _PATIENCE_S,
+                    query=query,
+                    limit=limit,
+                    media_types=media_types,
+                )
             except SourceExhaustedError as exc:
-                self._out_of_quota.add(id(provider))
+                self._out_of_quota[id(provider)] = f"{type(provider).__name__}: {exc}"
                 logger.warning(
                     "media provider %s is out for this run: %s", type(provider).__name__, exc
                 )
@@ -113,6 +128,9 @@ class CompositeMediaProvider:
                 merged.append(hit)
                 if len(merged) >= limit:
                     return merged
+        out = [self._out_of_quota[id(p)] for p in capable if id(p) in self._out_of_quota]
+        if out and not merged:
+            raise SourceExhaustedError("; ".join(out))
         return merged
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:
@@ -124,6 +142,26 @@ class CompositeMediaProvider:
                 "download only hits returned by this composite's search"
             )
         return owner.download(hit)
+
+
+def _types_of(provider: MediaProvider) -> frozenset[str]:
+    return frozenset(getattr(provider, "supported_media_types", frozenset()))
+
+
+def _ask(
+    provider: MediaProvider, *, patience: float, query: str, limit: int, media_types
+) -> list[MediaHit]:
+    """One search, after as many waits of the length asked for as ``patience`` allows."""
+    while True:
+        try:
+            return provider.search(query, limit=limit, media_types=media_types)
+        except SourceExhaustedError as exc:
+            if not exc.retry_after or exc.retry_after > patience:
+                raise
+            patience -= exc.retry_after
+            name = type(provider).__name__
+            logger.info("waiting %.0f s for %s, the only source left", exc.retry_after, name)
+            _sleep(exc.retry_after)
 
 
 def provider_for(provider: MediaProvider, spec: JobSpec) -> MediaProvider:

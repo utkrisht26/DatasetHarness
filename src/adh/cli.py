@@ -45,6 +45,7 @@ from adh.delivery import (
 )
 from adh.llm import ModelUnavailableError, UsageTracker
 from adh.logconfig import configure_logging
+from adh.net import SourceExhaustedError
 from adh.discovery import (
     ApprovalDecision,
     AutoApprover,
@@ -835,6 +836,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except ModelUnavailableError as exc:
         print(f"[adh] {exc}", file=sys.stderr)
+        return EXIT_PAUSED
+    except SourceExhaustedError as exc:
+        print(f"[adh] every source is busy ({exc}); try again later", file=sys.stderr)
         return EXIT_PAUSED
     except (JobSpecError, PlanningError, FileNotFoundError) as exc:
         print(f"[adh] {exc}", file=sys.stderr)

@@ -96,6 +96,17 @@ class OversizedAssetError(RuntimeError):
     """The asset exceeds its download budget (declared or actual)."""
 
 
+class SourceExhaustedError(RuntimeError):
+    """The source refuses more requests for longer than this run can wait.
+
+    ``retry_after`` is how many seconds it asked to be left alone, if it said.
+    """
+
+    def __init__(self, reason: str, *, retry_after: float | None = None) -> None:
+        super().__init__(reason)
+        self.retry_after = retry_after
+
+
 class UnsupportedContentType(ValueError):
     """The response is not an asset stream (HTML page, API payload, …)."""
 

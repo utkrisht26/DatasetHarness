@@ -15,14 +15,12 @@ from itertools import count
 from pathlib import Path
 from typing import Any
 
+from adh.net import SourceExhaustedError
+
 USER_AGENT = "adh-dataset-tool/0.1"
 MAX_WAIT_S = 60.0
 _DEFAULT_WAIT_S = 5.0
 _sleep = time.sleep  # indirection so tests can fast-forward the wait
-
-
-class SourceExhaustedError(RuntimeError):
-    """The source refuses more requests for longer than this run can wait."""
 
 
 def user_cache_dir() -> Path:
@@ -67,7 +65,9 @@ def get_json(
         # A limit shared with others asks for one second and is still full after it.
         wait = max(_retry_after(response), 2.0**attempt)
         if waited + wait > MAX_WAIT_S:
-            raise SourceExhaustedError(f"busy or rate limited; asks to wait {wait:.0f} s")
+            raise SourceExhaustedError(
+                f"busy or rate limited; asks to wait {wait:.0f} s", retry_after=wait
+            )
         _sleep(wait)
         waited += wait
     raise AssertionError("unreachable")  # pragma: no cover

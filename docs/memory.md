@@ -109,7 +109,8 @@ text and for images with captions, and never ships filler.
   caught all five that did not.
 - **Keyless pictures and clips**: Open Images (first: no quota, labels confirmed by people),
   Wikimedia Commons (also video, as WebM), Openverse (`src/adh/channels/media/`). A busy or
-  exhausted source is dropped for the run.
+  exhausted source is dropped for the run; the only one left is waited for, up to five minutes,
+  and if it stays busy the run pauses (exit 4). Commons limits shared cloud addresses heavily.
 - **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop,
   searches side by side over keyless engines (`search/keyless.py`), nothing asked twice.
 - **Fewer pages, more from each** (`channels/web/passages.py`, `_TextQuota` in `engine_a.py`):

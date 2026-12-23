@@ -118,6 +118,56 @@ def test_an_exhausted_source_is_not_asked_again(caplog):
     assert caplog.text.count("daily quota used") == 1
 
 
+class Busy:
+    """A source that turns the first ``refusals`` requests away for ``wait`` seconds."""
+
+    def __init__(self, refusals, wait=46.0, media_type="video"):
+        self.refusals, self.wait = refusals, wait
+        self.supported_media_types = frozenset({media_type})
+
+    def search(self, query, *, limit, media_types=None):
+        if self.refusals:
+            self.refusals -= 1
+            raise SourceExhaustedError("busy", retry_after=self.wait)
+        return [MediaHit("v", "p", "d", title="waves", media_type="video", content=b"x")]
+
+
+@pytest.fixture
+def patience(monkeypatch):
+    slept: list[float] = []
+    monkeypatch.setattr("adh.channels.media.composite._sleep", slept.append)
+    return slept
+
+
+def test_the_only_source_is_waited_for(patience):
+    """Commons is the one keyless source of video; a run gave up when told to wait 46 s."""
+    composite = CompositeMediaProvider([Busy(2)])
+
+    assert composite.search("waves", limit=5, media_types=("video",))
+    assert patience == [46.0, 46.0]
+
+
+@pytest.mark.parametrize("busy", [Busy(99), Busy(1, wait=7200.0), Busy(1, wait=None)])
+def test_a_source_that_stays_busy_is_not_an_empty_result(patience, busy):
+    composite = CompositeMediaProvider([busy])
+
+    for _ in range(2):  # the second time without asking again
+        with pytest.raises(SourceExhaustedError, match="Busy: busy"):
+            composite.search("waves", limit=5, media_types=("video",))
+    assert sum(patience) <= 300
+
+
+def test_with_another_source_left_nobody_waits(patience):
+    backup = InMemoryMediaProvider(
+        hits=[MediaHit("b", "p", "e", title="waves", media_type="video", content=b"x")],
+        supported_media_types=frozenset({"video"}),
+    )
+    composite = CompositeMediaProvider([Busy(1), backup])
+
+    assert [h.media_id for h in composite.search("waves", limit=5)] == ["b"]
+    assert patience == []
+
+
 # ------------------------------------------------------------------ Open Images
 _FILES = {
     "oidv7-class-descriptions.csv": (

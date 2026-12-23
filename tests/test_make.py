@@ -10,6 +10,7 @@ import pytest
 from adh.channels.media import InMemoryMediaProvider, MediaChannel, MediaHit
 from adh.contract import JobSpecError, SourceChannel, spec_base_dir
 from adh.discovery.models import FetchPlan
+from adh.net import SourceExhaustedError
 from adh.orchestration import make_dataset
 from tests.test_caption_pipeline import (
     COLOURS,
@@ -110,6 +111,35 @@ def test_an_outage_pauses_and_the_same_command_finishes(eyes, tmp_path):  # noqa
     assert (done.outcome, done.records) == ("complete", 3)
     assert agent.discovered == 1  # the plan was kept
     assert len(eyes.captioned) == 3  # and so was the finished caption
+
+
+class BusyLibrary(Library):
+    """Serves ``serves`` searches, then turns everybody away."""
+
+    def __init__(self, serves, colours=COLOURS):
+        super().__init__(colours)
+        self.serves = serves
+
+    def search(self, query, **kwargs):
+        if self.serves == 0:
+            raise SourceExhaustedError("busy or rate limited; asks to wait 46 s")
+        self.serves -= 1
+        return super().search(query, **kwargs)
+
+
+@pytest.mark.parametrize("serves", [0, 1])  # busy from the start, or when more are needed
+def test_a_busy_source_pauses_the_run(eyes, tmp_path, serves):  # noqa: F811
+    """It used to end as "no source could be fetched", without the reason."""
+    eyes.off_topic = {"red", "green"}
+    eyes.lies = {"blue": "black"}  # so that the first batch, of three, is not enough
+    paused = _make(tmp_path, 1, library=BusyLibrary(serves))
+    assert (paused.outcome, paused.records) == ("paused", 0)
+    assert "sources_unreachable" in paused.reason
+    assert any("asks to wait 46 s" in note for note in paused.notes)
+
+    done = _make(tmp_path, 1)
+
+    assert (done.outcome, done.records) == ("complete", 1)
 
 
 def test_a_larger_target_continues_the_same_run(eyes, tmp_path):  # noqa: F811

@@ -51,6 +51,7 @@ from adh.discovery import (
 )
 from adh.discovery.agent import RESEARCH_CACHE
 from adh.llm import UsageTracker
+from adh.net import SourceExhaustedError
 from adh.provenance import build_lineage, write_lineage
 from adh.telemetry import TelemetryRecorder, bind_telemetry, current_telemetry
 
@@ -409,6 +410,7 @@ def _acquire(
     state.passed_over_source_ids.clear()
     unneeded = 0
     failure: Exception | None = None
+    already, busy = len(chunks), 0
     for source in approved.sources:
         sid = source.source_id
         if state.is_done(sid):
@@ -465,6 +467,11 @@ def _acquire(
                     acquired=frozenset(c.source_sha256 for c in chunks if c.source_sha256),
                 ),
             )
+        except SourceExhaustedError as exc:
+            notes.append(f"source {sid} is busy: {exc}")
+            state.passed_over_source_ids.add(sid)  # stays open for a later run
+            busy += 1
+            continue
         except Exception as exc:
             if source.channel not in _TEXT_CHANNELS:
                 raise
@@ -518,6 +525,8 @@ def _acquire(
             exit_reason = "no_sources"
         elif fetch_ctx.page_tally["failed"] and not chunks and not handoffs:
             exit_reason = "sources_unreachable"  # e.g. no network; a rerun tries them again
+        elif busy and len(chunks) == already:
+            exit_reason = "sources_unreachable"
         else:
             exit_reason = "completed"
     state.exit_reason = exit_reason

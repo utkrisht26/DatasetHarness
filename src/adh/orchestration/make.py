@@ -45,6 +45,7 @@ Outcome = Literal["complete", "paused", "short", "no_sources"]
 
 _BUILD_DONE = frozenset({"completed", "no_records"})
 _ACQUIRED = frozenset({"completed", "no_sources"})
+_UNREACHABLE = "sources_unreachable"
 # Assume at least this share of further assets is kept, however bad the first batch was.
 _MIN_KEEP_RATE = 0.2
 _STALLED_ROUNDS = 2  # rounds without a single new record before giving up
@@ -178,7 +179,8 @@ def make_dataset(
         run.notes.extend(plan.notes)
         return finish("no_sources", "discovery found nothing to build from")
     acquired = run.acquire(plan)
-    if acquired.exit_reason not in _ACQUIRED:
+    if acquired.exit_reason not in _ACQUIRED and not _has_enough_to_start(acquired):
+        run.notes.extend(acquired.notes)
         return finish("paused", f"acquisition stopped: {acquired.exit_reason}")
     if not acquired.chunks and not acquired.handoffs:
         run.notes.extend(acquired.notes)
@@ -201,7 +203,10 @@ def make_dataset(
         rounds += 1
         logger.info("%d of %d record(s); round %d looks for more", have, target, rounds)
         if run.media:
-            if not _more_assets(run, result, missing=target - have):
+            found, stopped = _more_assets(run, result, missing=target - have)
+            if stopped:
+                return finish("paused", stopped, result, rounds)
+            if not found:
                 return finish("short", "no further assets could be found", result, rounds)
         else:
             stopped = _more_text(run, result)
@@ -236,22 +241,33 @@ def _plan(run: _Run, usage: UsageTracker | None) -> FetchPlan:
     ).plan
 
 
-def _more_assets(run: _Run, result: EngineBResult, *, missing: int) -> bool:
-    """Acquire further assets: deeper into the same searches, then with new ones."""
+def _has_enough_to_start(acquired: EngineAResult) -> bool:
+    """Sources that cannot be reached now do not hold up what earlier runs brought in."""
+    return acquired.exit_reason == _UNREACHABLE and bool(acquired.chunks)
+
+
+def _more_assets(run: _Run, result: EngineBResult, *, missing: int) -> tuple[bool, str | None]:
+    """Acquire further assets: deeper into the same searches, then with new ones.
+
+    Whether there are any, and what stopped the search if it could not be finished.
+    """
     plan = load_plan(run.work)
     before = _n_assets(run.work)
     keep_rate = max(_delivered(result) / max(before, 1), _MIN_KEEP_RATE)
     extra = max(2, math.ceil(missing / keep_rate))
-    run.acquire(plan, media_extra=extra)
+    acquired = run.acquire(plan, media_extra=extra)
     if _n_assets(run.work) > before:
-        return True
+        return True, None
+    if acquired.exit_reason not in _ACQUIRED:  # new searches would meet the same closed door
+        run.notes.extend(note for note in acquired.notes if note not in run.notes)
+        return False, f"acquisition stopped: {acquired.exit_reason}"
     everything = tuple(a.aspect_id for a in plan.aspects)
     merged, fresh, _dry = rediscover_thin(run.spec, plan, everything, run.agent, run.notes)
     if not fresh:
-        return False
+        return False, None
     save_plan(run.work, merged)
     run.acquire(merged, media_extra=extra)
-    return _n_assets(run.work) > before
+    return _n_assets(run.work) > before, None
 
 
 def _more_text(run: _Run, result: EngineBResult) -> str | None:

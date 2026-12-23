@@ -22,7 +22,9 @@ from typing import Any
 
 from adh.settings import get_settings
 
-from ._http import SourceExhaustedError, get_json, new_client, user_cache_dir
+from adh.net import SourceExhaustedError
+
+from ._http import get_json, new_client, user_cache_dir
 from .provider import MediaHit
 
 logger = logging.getLogger(__name__)

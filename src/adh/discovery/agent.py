@@ -45,6 +45,7 @@ from adh.llm import (
     HeuristicLLMProvider,
     LLMProvider,
 )
+from adh.net import SourceExhaustedError
 from adh.search import (
     DatasetHit,
     DatasetRegistry,
@@ -435,11 +436,17 @@ class SourceDiscoveryAgent:
     ) -> list[RankedSource]:
         found: list[RankedSource] = []
         for aspect in aspects:
-            media = (
-                self._media_for(aspect, spec, exclude, aspect.queries)
-                if self.media_provider is not None
-                else []
-            )
+            try:
+                media = (
+                    self._media_for(aspect, spec, exclude, aspect.queries)
+                    if self.media_provider is not None
+                    else []
+                )
+            except SourceExhaustedError as exc:
+                if not found:
+                    raise  # nothing to go on, and nothing learned about the topics either
+                notes.append(f"media search ended before aspect {aspect.aspect_id!r}: {exc}")
+                break
             passing = [
                 s for s in media if s.evaluation.shape_match >= self.config.media_shape_threshold
             ]
@@ -603,11 +610,17 @@ class SourceDiscoveryAgent:
             source_id = f"{aspect.aspect_id}:media:{'-'.join(query.lower().split())}"
             if query in exclude:
                 continue
-            hits = provider.search(
-                query,
-                limit=self.config.max_media_hits_per_query,
-                media_types=tuple(sorted(wanted)),
-            )
+            try:
+                hits = provider.search(
+                    query,
+                    limit=self.config.max_media_hits_per_query,
+                    media_types=tuple(sorted(wanted)),
+                )
+            except SourceExhaustedError as exc:
+                if not out:
+                    raise
+                logger.warning("no more searches for media in this run: %s", exc)
+                break
             usable = [hit for hit in hits if license_ok(hit.license, spec)]
             if not usable:
                 if hits:
