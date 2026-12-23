@@ -187,6 +187,38 @@ def test_a_busy_source_pauses_the_run(eyes, tmp_path, serves):  # noqa: F811
     assert (done.outcome, done.records) == ("complete", 1)
 
 
+class OfflineLibrary(Library):
+    """Every file has to be downloaded, and the network can be down for it."""
+
+    def __init__(self, *, searches: bool):
+        super().__init__()
+        self.hits = [replace(hit, content=None) for hit in self.hits]
+        self.searches, self.online = searches, False
+
+    def search(self, query, **kwargs):  # what the composite returns when every source fails
+        return super().search(query, **kwargs) if self.online or self.searches else []
+
+    def download(self, hit):
+        if not self.online:
+            raise ConnectionError("network is unreachable")
+        yield _picture(hit.media_id)
+
+
+@pytest.mark.parametrize(
+    ("searches", "outcome", "said"),
+    [(True, "paused", "network is unreachable"), (False, "no_sources", "")],
+)
+def test_the_same_command_recovers_from_a_lost_network(eyes, tmp_path, searches, outcome, said):  # noqa: F811
+    """The source was marked as read, so every later run found nothing without looking."""
+    library = OfflineLibrary(searches=searches)
+    lost = _make(tmp_path, 1, library=library)
+    assert lost.outcome == outcome and said in " ".join(lost.notes)
+
+    library.online = True
+
+    assert _make(tmp_path, 1, library=library).outcome == "complete"
+
+
 def test_a_larger_target_continues_the_same_run(eyes, tmp_path):  # noqa: F811
     _make(tmp_path, 1)
 

@@ -29,7 +29,9 @@ from adh.corpus.models import CorpusChunk
 from adh.corpus.store import PREVIEW_CHARS
 from adh.discovery.agent import license_ok
 from adh.discovery.models import RankedSource
+from adh.llm import Outage, classify_outage
 from adh.media.probe import MediaProbeError, MediaProbeResult, probe_media
+from adh.net import SourceExhaustedError
 from adh.provenance import approx_token_count
 
 from .composite import provider_for
@@ -102,6 +104,7 @@ class MediaChannel:
             ctx.staging_root, max_bytes=ctx.spec.limits.max_storage_mb * 1024 * 1024
         )
         refused: Counter[str] = Counter()
+        unreachable: Exception | None = None
 
         chunks: list[CorpusChunk] = []
         seen_shas: set[str] = set(ctx.acquired)
@@ -157,6 +160,8 @@ class MediaChannel:
             except Exception as exc:  # noqa: BLE001 - one dead asset ≠ dead acquisition
                 # Hotlink 403s, DRM refusals, expired rendition links: loud skip.
                 logger.warning("skipping media %s: acquisition failed (%s)", hit.media_id, exc)
+                if classify_outage(exc) is Outage.TRANSIENT:
+                    unreachable = exc
                 continue
 
             if clip.sha256 in seen_shas:  # identical bytes re-surfaced: keep one chunk
@@ -210,6 +215,10 @@ class MediaChannel:
                 ", ".join(ctx.spec.allowed_licenses),
                 "" if "unknown" not in refused else " (allow_unknown_licenses is off)",
             )
+        if unreachable is not None and not chunks and not ctx.acquired:
+            # One dead link is skipped, but this looks like the network: ask again later
+            # instead of recording that the source has nothing.
+            raise SourceExhaustedError(f"no file could be downloaded: {unreachable}")
         return chunks
 
 

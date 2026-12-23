@@ -402,6 +402,10 @@ def _acquire(
         aspect_terms={a.aspect_id: (a.topic, *a.keywords) for a in approved.aspects},
     )
 
+    if not chunks and not (decision.approve_synthesis and approved.synthesis_aspects):
+        # Sources were read and nothing came of it, which would end this run too. A search
+        # service that was down looks just the same, so they are read once more.
+        state.completed_source_ids.clear()
     if media_extra is not None:  # a short dataset: ask the same media queries for more
         state.reopen(s.source_id for s in approved.sources if s.channel is SourceChannel.MEDIA)
     pending_ids = [s.source_id for s in approved.sources if not state.is_done(s.source_id)]
