@@ -73,6 +73,7 @@ class Eyes:
         self.off_topic: set[str] = set()
         self.lies: dict[str, str] = {}
         self.captioner_down_after: int | None = None
+        self.hangs_on: set[str] = set()
         self.judge_down = False
 
     def model(self, model_id, **_):
@@ -106,6 +107,8 @@ class Eyes:
             len(self.captioned) >= self.captioner_down_after
         ):
             raise Down("overloaded")
+        if colour in self.hangs_on:
+            raise TimeoutError("timed out")
         self.captioned.append(colour)
         said = self.lies.get(colour, colour)
         return AIMessage(
@@ -247,6 +250,32 @@ def test_a_captioner_outage_pauses_the_build_and_loses_nothing(eyes, acquired):
     assert len(eyes.captioned) == len(set(eyes.captioned)) == 3  # nothing captioned twice
 
 
+def test_a_picture_that_always_hangs_the_model_does_not_keep_the_job_open(eyes, acquired):
+    """As the last one open it read as an outage, on every run."""
+    eyes.hangs_on = {COLOURS[0]}
+    spec, work = acquired(len(COLOURS))
+
+    first, second, third = [_build(spec, work) for _ in range(3)]
+
+    assert first.left_open == second.left_open == 1
+    assert second.exit_reason == "model_unavailable"  # the only one open: maybe an outage
+    assert third.exit_reason != "model_unavailable" and third.left_open == 0
+    assert third.n_records == len(COLOURS) - 1
+    assert any("1 seed(s) given up" in note for note in third.notes)
+    assert eyes.captioned.count(COLOURS[1]) == 1
+
+
+def test_a_long_outage_gives_up_no_picture(eyes, acquired):
+    eyes.captioner_down_after = 0
+    spec, work = acquired(len(COLOURS))
+
+    for _ in range(5):
+        assert _build(spec, work).exit_reason == "model_unavailable"
+    eyes.captioner_down_after = None
+
+    assert _build(spec, work).n_records == len(COLOURS)
+
+
 def test_a_judge_outage_is_not_a_rejection(eyes, acquired):
     eyes.judge_down = True
     spec, work = acquired(3)
@@ -269,10 +298,10 @@ def test_the_media_folder_pairs_every_file_with_its_caption(eyes, acquired):
     assert {r["text"] for r in rows} == {r.output for r in result.records}
     assert all((media / r["file_name"]).is_file() for r in rows)
     assert {r["license"] for r in rows} == {"CC-BY-2.0"}
-    assert (
-        'load_dataset("imagefolder", data_dir="media")'
-        in (result.dataset_dir / "README.md").read_text()
-    )
+    card = (result.dataset_dir / "README.md").read_text()
+    assert 'load_dataset("imagefolder", data_dir="media")' in card
+    assert "license: cc-by-4.0" in card  # the captions
+    assert "media files:** CC-BY-2.0 (3)" in card
 
 
 def test_publishing_includes_the_captions_file(eyes, acquired):

@@ -21,7 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -84,6 +84,10 @@ MODEL_UNAVAILABLE = "model_unavailable"
 # Seeds in a row a passing outage (timeout, overload) may cost before the build stops. More
 # than one, so a single input that hangs the model cannot block the seeds after it.
 MAX_CONSECUTIVE_OUTAGES = 3
+# Builds in which a seed may go unanswered while the seeds around it are not. Without a limit
+# an input that hangs the model every time, once it is the last one open, would report an
+# outage on every run and the job would never end.
+MAX_UNANSWERED = 3
 # Earlier questions on the same topic shown to the generator so it writes a new one.
 AVOID_RECENT = 8
 _AVOID_CHARS = 160
@@ -240,6 +244,9 @@ def run_engine_b(
         )
     elif state.left_open:
         notes.append(f"{state.left_open} seed(s) left for a later build: a model did not answer")
+    given_up = state.counters.get("given_up", 0)
+    if given_up:
+        notes.append(f"{given_up} seed(s) given up: no answer in {MAX_UNANSWERED} builds")
     skipped = state.counters.get("skipped_grounding", 0)
     if skipped and media:
         notes.append(
@@ -294,7 +301,13 @@ def run_engine_b(
     if spec.emit_datasheet:
         docs = emit_docs(
             spec,
-            stats={**counts, "counts_by_split": delivery.counts_by_split},
+            stats={
+                **counts,
+                "counts_by_split": delivery.counts_by_split,
+                "file_licenses": Counter(r.source_license or "unknown" for r in records)
+                if media
+                else {},
+            },
             files=_croissant_files(delivery, dataset_dir),
             out_dir=dataset_dir,
         )
@@ -360,7 +373,7 @@ def _generate_and_verify(
     media = is_media_modality(spec.modality)
     covered = _Covered(kept)
     state.left_open = 0
-    outages = 0  # consecutive seeds lost to a model outage
+    unanswered = []  # seeds in a row lost to a model outage
     done_before = sum(1 for s in seeds if s.seed_id in state.completed_seed_ids)
     logger.info(
         "engine B: %d seed(s) to generate (%d already complete), stopping at %d distinct record(s)",
@@ -423,14 +436,15 @@ def _generate_and_verify(
             _finish_seed(work, state, seed)
             continue
         except ModelUnavailableError as exc:
-            outages += 1
+            unanswered.append(seed)
             state.left_open += 1
             logger.warning("seed %s left for later: %s", seed.seed_id, exc)
-            if exc.kind is Outage.PERMANENT or outages >= MAX_CONSECUTIVE_OUTAGES:
+            if exc.kind is Outage.PERMANENT or len(unanswered) >= MAX_CONSECUTIVE_OUTAGES:
                 state.outage = str(exc)
                 return MODEL_UNAVAILABLE
             continue  # the seed stays open: nothing was decided about it
-        outages = 0
+        _count_unanswered(work, state, unanswered)
+        unanswered = []
         for cand, verdict in judged:
             state.counters["generated"] += 1
             if verdict is None:
@@ -458,11 +472,30 @@ def _generate_and_verify(
             c.get("dropped_jury", 0),
             c.get("generation_errors", 0),
         )
-    if outages:
+    if _count_unanswered(work, state, unanswered):
         # The last seeds failed on an outage and nothing after them succeeded.
         state.outage = "the last seed(s) could not reach a model"
         return MODEL_UNAVAILABLE
     return None
+
+
+def _count_unanswered(work: Path, state: _BState, seeds: list) -> int:
+    """Count one more try for ``seeds``, give up those that had enough; how many stay open.
+
+    Not called when the build stops for an outage: that says nothing about the seeds.
+    """
+    still_open = 0
+    for seed in seeds:
+        tries = state.unanswered[seed.seed_id] = state.unanswered.get(seed.seed_id, 0) + 1
+        if tries < MAX_UNANSWERED:
+            still_open += 1
+            _save_bstate(work, state)
+            continue
+        logger.warning("seed %s given up: no answer in %d builds", seed.seed_id, tries)
+        state.counters["given_up"] += 1
+        state.left_open -= 1
+        _finish_seed(work, state, seed)
+    return still_open
 
 
 def _finish_seed(work: Path, state: _BState, seed) -> None:
@@ -651,6 +684,7 @@ class _BState:
     base_metrics: RunMetrics = field(default_factory=RunMetrics)  # spend carried across resumes
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     notes: list[str] = field(default_factory=list)
+    unanswered: dict[str, int] = field(default_factory=dict)  # seed id -> builds without a reply
     # Why this build stopped early, and the seeds it passed over; not carried into the next one.
     outage: str = ""
     left_open: int = 0
@@ -675,6 +709,7 @@ class _BState:
             "metrics": self.metrics.to_dict(),
             "counters": dict(self.counters),
             "notes": self.notes,
+            "unanswered": self.unanswered,
         }
 
 
@@ -693,6 +728,7 @@ def _load_bstate(work: Path, job_id: str, resume: bool) -> _BState:
                     completed_seed_ids=set(data.get("completed_seed_ids", [])),
                     base_metrics=RunMetrics.from_dict(data.get("metrics", {})),
                     notes=list(data.get("notes", [])),
+                    unanswered=dict(data.get("unanswered", {})),
                 )
                 st.counters = defaultdict(int, data.get("counters", {}))
                 return st
