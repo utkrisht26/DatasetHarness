@@ -179,7 +179,7 @@ Face's `imagefolder` loader, or in the LTX-Video trainer. See the [media guide](
 
 ## Engineering
 
-- **800+ hermetic tests** run offline in about a minute. Live search, registries, and models
+- **1,200+ hermetic tests** run offline in about a minute. Live search, registries, and models
   are replaced by in-memory stubs, so tests never make billed calls.
 - **CI** runs pre-commit (Ruff lint and format, file hygiene) and the full suite on every pull request.
 - **Service hardening:** bearer-token auth, a refusal to bind publicly without a key, CORS

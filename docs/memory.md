@@ -167,7 +167,20 @@ text and for images with captions, and never ships filler.
   also", "References") are never a passage: they name the topic most and explain nothing.
 - `adh make` (`orchestration/make.py`) tops the dataset up until the target is met.
 
-LIVERUNS
+Live runs without any API key: 4 processor cores, 16 GB, no graphics card, `examples/local_*.yaml`
+with a target of 6 records (3 for clips). Every sample was read against its source or looked at.
+
+| Runs | Result | What reading them showed |
+|---|---|---|
+| Text, final code, three fresh runs in a row | 6/6 each, 29-39 min, 9-16 passages tried | of 18: 13 faithful, 3 loosely worded, 2 with a wrong detail |
+| Text, interrupted twice, then resumed | 6/6, nothing lost | ran out of passages at 4 and found more by itself |
+| Text, earlier code, four runs | 6/6 each, 24-38 min | led to the checks for repeats, figures and endings |
+| Images, three fresh runs in a row | 6/6 each, 16-27 min | of 18: 1 wrong, 1 with a doubtful detail |
+| Clips | 3/3, 15 min | all three captions fit |
+
+What still goes wrong: a detail turned around ("hard to detect by taste", where the source says only
+the taste gave a leak away), a cause added ("called castellum because ..."), and fitting questions
+turned away as off topic because the judge does not know that the Eifel aqueduct is Roman.
 
 ### Earlier branch: `fix/live-run-quality` (on top of `8cd69d1`)
 All found by the live run, all fixed test-first:

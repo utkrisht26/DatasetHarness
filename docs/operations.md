@@ -114,7 +114,10 @@ these two for every role. `adh doctor` shows what is missing, and asks each mode
 
 - **One job at a time.** On a processor without a graphics card, two models answering at once
   slow each other down about twentyfold. A job asks one at a time; a second job would not wait.
-- **Speed.** TIMING
+- **Speed.** On 4 processor cores without a graphics card, a question takes two to three minutes to
+  write and judge, and 4 to 7 minutes pass for each one kept. A captioned picture takes 2.5 to 4
+  minutes and a captioned clip about 5. Nearly all of it is the models' time, so a graphics card or
+  hosted models change these figures and little else does.
 
 ### Live models
 
