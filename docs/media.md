@@ -11,9 +11,10 @@ carrying a `MediaRef` (sha256, bytes, duration, resolution, attribution).
 
 `adh make` and `adh build` caption every asset with a vision model:
 
-1. **Write.** The first of `generator_models` is shown the picture itself, or four frames spread
-   over a clip, and describes what is visible. The source's own title and tags are never shown
-   to a model: uploaders often get them wrong. A picture that does not fit the job's description is skipped, with the reason.
+1. **Write.** The first of `generator_models` is shown the picture itself, or a sheet of four
+   frames spread over a clip, and describes what is visible. The source's own title and tags are
+   never shown to a model: uploaders often get them wrong. A picture that does not show the topic
+   it was searched for is skipped, with the reason.
 2. **Check.** Every model in `judge_config.models` is shown the same picture next to the caption
    and lists what is wrong before it scores. The panel needs two model families, such as
    Google's Gemma and Alibaba's Qwen. One judge scoring correctness below 4 drops the caption.
@@ -21,7 +22,8 @@ carrying a `MediaRef` (sha256, bytes, duration, resolution, attribution).
    target is met or the sources have no more.
 
 A model that stops answering is never counted as a rejection. The picture waits, and the next run
-picks it up. A model that cannot see images is reported before anything is downloaded.
+picks it up. One that gets no answer in three runs, while others do, is given up and counted in
+the summary. A model that cannot see images is reported before anything is downloaded.
 
 Two hosted or two local models work equally; for local ones see
 [Local models](operations.md#local-models-no-api-key). `--offline` builds captions from source
@@ -48,7 +50,8 @@ The index covers 41,620 photos under 6,872 labels, so searches should name one v
 subjects. For thousands, or for rare subjects, add a free Openverse key. A source that is busy or out
 of quota is dropped for the rest of the run, and the others carry on.
 
-Clips without a key come from two places, at most 1080p. The models look at four frames of each.
+Clips without a key come from two places, at most 1080p. The models look at four frames of each,
+so what happens between those moments, and all sound, goes unseen.
 
 - **The Internet Archive** is asked first. It keeps 23,946 clips from Flickr, mostly under a minute
   and mostly filmed by the person who shared them. 4,927 are CC BY 2.0 and 2,508 CC BY-SA 2.0; the

@@ -430,7 +430,7 @@ def _plain_crawl(url: str, html: str, browser: FakeCrawler | None = None):
             return SimpleNamespace(
                 status_code=200,
                 headers={"content-type": "text/html"},
-                iter_bytes=lambda chunk_size: iter([html.encode()]),
+                iter_bytes=lambda chunk_size=None: iter([html.encode()]),
             )
 
     fetcher = PoliteFetcher(

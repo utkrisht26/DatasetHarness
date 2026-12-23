@@ -1,6 +1,7 @@
 """Shared network plumbing — polite, SSRF-guarded fetching for open-internet sources."""
 
 from .httpfetch import (
+    ASSET_SECONDS,
     DEFAULT_ASSET_CONTENT_TYPES,
     USER_AGENT,
     HtmlPage,
@@ -15,12 +16,14 @@ from .httpfetch import (
     is_blocked_ip,
     left_to_proxy,
     proxy_for,
+    read_within,
     resolve_hostname,
     retry_after_seconds,
     uses_proxy,
 )
 
 __all__ = [
+    "ASSET_SECONDS",
     "DEFAULT_ASSET_CONTENT_TYPES",
     "USER_AGENT",
     "HtmlPage",
@@ -35,6 +38,7 @@ __all__ = [
     "is_blocked_ip",
     "left_to_proxy",
     "proxy_for",
+    "read_within",
     "resolve_hostname",
     "retry_after_seconds",
     "uses_proxy",

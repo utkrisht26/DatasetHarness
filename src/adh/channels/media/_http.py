@@ -10,12 +10,12 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from itertools import count
 from pathlib import Path
 from typing import Any
 
-from adh.net import SourceExhaustedError
+from adh.net import ASSET_SECONDS, SourceExhaustedError, read_within
 
 USER_AGENT = "adh-dataset-tool/0.1"
 MAX_WAIT_S = 60.0
@@ -71,6 +71,12 @@ def get_json(
         _sleep(wait)
         waited += wait
     raise AssertionError("unreachable")  # pragma: no cover
+
+
+def file_bytes(response: Any) -> Iterator[bytes]:
+    """A media file as it arrives, or the error that says why there is none."""
+    response.raise_for_status()
+    yield from read_within(response, ASSET_SECONDS)
 
 
 def _retry_after(response: Any) -> float:

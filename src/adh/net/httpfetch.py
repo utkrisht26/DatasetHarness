@@ -17,7 +17,8 @@ and harvested asset links are attacker-influenceable, so every request passes:
   the whole host. Safe to share between threads.
 * **Bounded reads** — HTML bodies capped at a char budget; asset streams
   content-type-checked, refused upfront when ``Content-Length`` exceeds the
-  budget, and hard-aborted when the body lies about its size.
+  budget, and hard-aborted when the body lies about its size. Either gives up on
+  a server that never finishes (:func:`read_within`).
 
 The HTTP client is injected (``client_factory``, called once) and MUST be built
 with redirects disabled — this module walks redirects itself so every hop is
@@ -49,7 +50,11 @@ logger = logging.getLogger(__name__)
 
 _ALLOWED_SCHEMES = frozenset({"http", "https"})
 _MAX_REDIRECTS = 5
-_CHUNK_BYTES = 64 * 1024
+# How long a whole body may take. The client's own timeout starts again with every byte, so a
+# server that sends one now and then would hold a run for ever.
+PAGE_SECONDS = 120.0
+ASSET_SECONDS = 900.0
+_clock = time.monotonic  # indirection so tests can fast-forward the wait
 _CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([\w-]+)", re.IGNORECASE)
 _HTML_TYPES = ("text/html", "application/xhtml+xml")
 # "Too many requests" and "overloaded": worth one more try once the server says when.
@@ -109,6 +114,19 @@ class SourceExhaustedError(RuntimeError):
 
 class UnsupportedContentType(ValueError):
     """The response is not an asset stream (HTML page, API payload, …)."""
+
+
+def read_within(response: Any, seconds: float) -> Iterator[bytes]:
+    """The body of a streamed response, or ``TimeoutError`` once it takes too long.
+
+    Pieces are passed on as they arrive. Asking the client for pieces of a certain size would
+    wait for a full one, and the time could not be checked in between.
+    """
+    end = _clock() + seconds
+    for piece in response.iter_bytes():
+        yield piece
+        if _clock() > end:
+            raise TimeoutError(f"the server took longer than {seconds:.0f} s to send it")
 
 
 def is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -471,7 +489,7 @@ class PoliteFetcher:
     def _chunks(response: _Response, url: str, max_bytes: int) -> Iterator[bytes]:
         total = 0
         with contextlib.closing(response):
-            for chunk in response.raw.iter_bytes(chunk_size=_CHUNK_BYTES):
+            for chunk in read_within(response.raw, ASSET_SECONDS):
                 total += len(chunk)
                 if total > max_bytes:
                     raise OversizedAssetError(
@@ -579,7 +597,7 @@ class PoliteFetcher:
     def _read_capped(response: Any, url: str, max_chars: int) -> bytes:
         buf = bytearray()
         truncated = False
-        for chunk in response.iter_bytes(chunk_size=_CHUNK_BYTES):
+        for chunk in read_within(response, PAGE_SECONDS):
             buf.extend(chunk)
             if len(buf) >= max_chars:
                 truncated = True

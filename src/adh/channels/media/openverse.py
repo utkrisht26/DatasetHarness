@@ -24,7 +24,7 @@ from adh.settings import get_settings
 
 from adh.net import SourceExhaustedError
 
-from ._http import get_json, new_client, user_cache_dir
+from ._http import file_bytes, get_json, new_client, user_cache_dir
 from .provider import MediaHit
 
 logger = logging.getLogger(__name__)
@@ -163,8 +163,7 @@ class OpenverseImageProvider:
     def download(self, hit: MediaHit) -> Iterable[bytes]:
         client = self._client_for_call()
         with client.stream(hit.download_url) as response:
-            response.raise_for_status()
-            yield from response.iter_bytes(chunk_size=64 * 1024)
+            yield from file_bytes(response)
 
     # ------------------------------------------------------------------ map
     @staticmethod

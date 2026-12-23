@@ -213,6 +213,27 @@ def _open_images(tmp_path, **over):
     return OpenImagesProvider(cache_dir=tmp_path, client=client, **over), client
 
 
+def test_a_library_that_never_finishes_a_file_is_given_up(monkeypatch):
+    """Its bytes kept the client's own timeout from ever striking, and the run stood still."""
+    passed = iter(range(0, 100_000, 10))
+    monkeypatch.setattr("adh.net.httpfetch._clock", lambda: next(passed))
+
+    class Dripping(_Response):
+        def iter_bytes(self, chunk_size=None):
+            assert chunk_size is None, "waits for a full piece, however long that takes"
+            while True:
+                yield b"x"
+
+    class Client:
+        def stream(self, method, url):
+            return Dripping()
+
+    hit = MediaHit("1", "https://x.example/1", "https://x.example/1.webm", title="A clip")
+
+    with pytest.raises(TimeoutError):
+        list(CommonsMediaProvider(client=Client()).download(hit))
+
+
 def test_open_images_finds_photos_by_confirmed_label(tmp_path):
     provider, _ = _open_images(tmp_path)
 

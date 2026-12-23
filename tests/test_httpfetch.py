@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from adh.net import httpfetch
 from adh.net.httpfetch import (
     OversizedAssetError,
     PageSkipped,
@@ -539,3 +540,37 @@ def test_fetch_json_paces_requests_but_leaves_robots_txt_to_crawlers():
     client.responses[url] = FakeResponse(status_code=500)
     with pytest.raises(PageSkipped, match="HTTP 500"):
         fetcher.fetch_json("https://example.com/api", {"q": "a b"})
+
+
+# ------------------------------------------------------------------ slow servers
+class _Dripping:
+    """Sends a byte every ten seconds, for ever; the client's own timeout never strikes."""
+
+    def __init__(self, time: FakeClock):
+        self.time = time
+
+    def iter_bytes(self, chunk_size: int | None = None):
+        held = b""
+        while True:
+            self.time.now += 10
+            assert self.time.now < 100_000, "waited for ever"
+            held += b"x"
+            if chunk_size is None or len(held) >= chunk_size:
+                yield held
+                held = b""
+
+
+@pytest.mark.parametrize("kind", ["text/html", "video/mp4"])
+def test_a_server_that_never_finishes_is_given_up(kind, monkeypatch):
+    time = FakeClock()
+    monkeypatch.setattr(httpfetch, "_clock", time.clock)
+    response = FakeResponse(headers={"content-type": kind})
+    response.iter_bytes = _Dripping(time).iter_bytes
+    fetcher, _, _ = _fetcher(FakeClient({"https://example.com/x": response}))
+    read = {
+        "text/html": fetcher.fetch_page,
+        "video/mp4": lambda url: list(fetcher.stream(url, max_bytes=10**9)),
+    }
+
+    with pytest.raises(TimeoutError, match="the server took longer than"):
+        read[kind]("https://example.com/x")

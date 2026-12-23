@@ -128,6 +128,10 @@ text and for images with captions, and never ships filler.
   search gives another order each time, so all matches are fetched and ranked here; the Archive's
   own copies are 640 pixels wide, which the video schema refuses, so the original is taken; a
   search costs one request per clip looked at, about 3 a second, kept in `~/.cache/adh`.
+- **A clip is shown as one sheet of four frames** (`llm/vision.py`). qwen3-vl reads at least 1,000
+  tokens from any picture, however small, so four separate frames took it three minutes a look, and
+  eight a clip with both judges. On a sheet, a look takes 40 to 50 seconds. The prompt has to say
+  that the sheet is no collage, because the rules call a collage unusable.
 - **A source is narrowed to the job before it is asked** (`for_job`, as for web search). One
   without a usable licence is left out, or it would count as "another source" and Commons, then
   really the only one, would not be waited for. And a query without hits while a source is busy no

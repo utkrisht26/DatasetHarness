@@ -19,13 +19,12 @@ from dataclasses import dataclass
 from itertools import chain, zip_longest
 from typing import Any
 
-from ._http import get_json, new_client
+from ._http import file_bytes, get_json, new_client
 from .provider import MediaHit
 
 _API_URL = "https://commons.wikimedia.org/w/api.php"
 _MAX_RESULTS = 50
 _RENDITION_WIDTH = 1280
-_CHUNK = 64 * 1024
 _BUSY_RE = re.compile(r"busy|ratelimited|maxlag")
 _TAG_RE = re.compile(r"<[^>]+>")
 _IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp"})
@@ -81,8 +80,7 @@ class CommonsMediaProvider:
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:
         with self._http().stream("GET", hit.download_url) as response:
-            response.raise_for_status()
-            yield from response.iter_bytes(chunk_size=_CHUNK)
+            yield from file_bytes(response)
 
     def _http(self):
         if self.client is None:

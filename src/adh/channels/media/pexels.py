@@ -21,6 +21,7 @@ from typing import Any
 
 from adh.settings import PEXELS_API_KEY_ENV, get_settings
 
+from ._http import file_bytes
 from .provider import MediaHit
 
 _MAX_PER_PAGE = 80  # API ceiling
@@ -98,10 +99,7 @@ class PexelsMediaProvider:
     def download(self, hit: MediaHit) -> Iterable[bytes]:
         client = self._ensure_client()
         with client.stream("GET", hit.download_url) as response:
-            response.raise_for_status()
-            for chunk in response.iter_bytes(chunk_size=1 << 16):
-                if chunk:
-                    yield chunk
+            yield from file_bytes(response)
 
     def _ensure_client(self) -> Any:
         if self._client is None:

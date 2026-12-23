@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ._http import new_client, user_cache_dir
+from ._http import file_bytes, new_client, user_cache_dir
 from .provider import MediaHit
 
 logger = logging.getLogger(__name__)
@@ -38,7 +38,6 @@ _IMAGE_URL = "https://s3.amazonaws.com/open-images-dataset/" + _SPLIT + "/{image
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
 FILLER = frozenset("a an and at by for from in of on the to with".split())
-_CHUNK = 64 * 1024
 _MAX_TAGS = 12
 
 
@@ -94,8 +93,7 @@ class OpenImagesProvider:
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:
         with self._http().stream("GET", hit.download_url) as response:
-            response.raise_for_status()
-            yield from response.iter_bytes(chunk_size=_CHUNK)
+            yield from file_bytes(response)
 
     # ------------------------------------------------------------------ mapping
     @staticmethod

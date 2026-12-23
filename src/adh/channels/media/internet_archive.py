@@ -26,7 +26,7 @@ from adh.discovery.agent import license_ok
 from adh.net import PoliteFetcher, SourceExhaustedError
 from adh.search import JsonCache
 
-from ._http import get_json, new_client, user_cache_dir
+from ._http import file_bytes, get_json, new_client, user_cache_dir
 from .openimages import FILLER, license_from_url, singular
 from .provider import MediaHit, within_limits
 
@@ -45,7 +45,6 @@ _MAX_RESULTS = 500  # "water" finds 401
 _MAX_TAGS = 12
 _ABREAST = 3
 _INTERVAL_S = 0.25
-_CHUNK = 64 * 1024
 # What the media probe can read. The Archive also has AVI and WMV originals, and copies in Ogg.
 _READABLE = (".mp4", ".m4v", ".mov", ".webm")
 _MAX_SIDE = 1920
@@ -111,8 +110,7 @@ class InternetArchiveProvider:
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:
         with self._http().stream("GET", hit.download_url) as response:
-            response.raise_for_status()
-            yield from response.iter_bytes(chunk_size=_CHUNK)
+            yield from file_bytes(response)
 
     # ------------------------------------------------------------------ requests
     def _matches(self, forms: Sequence[Sequence[str]]) -> list[dict]:
