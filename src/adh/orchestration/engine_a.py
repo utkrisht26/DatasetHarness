@@ -495,6 +495,7 @@ def _acquire(
         # way round it would lose everything the source gave.
         _write_manifest(manifest_path, chunks, [])
         state.mark_done(sid)
+        state.metrics = metrics  # what a source cost counts against the limits after a kill too
 
         # note the first time an aspect crosses the saturation line
         if (
