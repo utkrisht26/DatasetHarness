@@ -80,6 +80,8 @@ worth reading. Everything between is code, so a small local model is enough.
 - **Lists of links or books are never used.** They name the topic most and explain nothing.
 - **Each question must belong.** A page on the topic often covers its neighbours too, so the judges
   are first asked whether a question is part of what `description` says. Keep that field precise.
+- **No question comes twice.** A judge compares each new question with those already kept on its
+  topic or from its page, and drops one that asks the same in other words.
 - **No browser unless a page needs one.** Pages load over plain HTTP; Chrome starts only for those
   whose text is drawn by scripts. robots.txt and a pause between requests to a site always apply.
 

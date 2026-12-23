@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -57,6 +58,40 @@ def _seed_corpus(spec, work) -> None:
     agent = SourceDiscoveryAgent(search=search, registry=InMemoryDatasetRegistry())
     channels = {SourceChannel.WEB: WebChannel(fetcher=fetcher)}
     run_engine_a(spec, work_dir=work, agent=agent, channels=channels)
+
+
+def test_a_question_asked_before_in_other_words_is_not_kept(minimal_spec_dict, tmp_path):
+    """Two of six live records asked how the deposits of one aqueduct were removed."""
+
+    class Judge(HeuristicJudge):
+        compared: list = []
+
+        def repeats(self, question, earlier):
+            self.compared.append((question, earlier))
+            return f'asks the same as "{earlier[0]}"' if "again" in question else None
+
+    class Writer(HeuristicGenerator):
+        written = repeated = 0
+
+        def generate(self, seed, **kwargs):
+            self.written += 1
+            word = f"number{self.written}"
+            if seed.avoid and not self.repeated:
+                word, self.repeated = "again", 1
+            return [
+                replace(c, input=f"{word}: {c.input}", output=f"{c.output} {word}")
+                for c in super().generate(seed, **kwargs)
+            ]
+
+    spec = _spec(minimal_spec_dict, target_size={"records": 8})
+    _seed_corpus(spec, tmp_path)
+
+    result = _run_b(spec, tmp_path, judge=Judge(), generator=Writer())
+
+    assert result.n_records >= 8
+    assert not [r for r in result.records if r.input.startswith("again")]
+    question, earlier = Judge.compared[0]  # nothing before it had a record to be compared with
+    assert question.startswith("again") and all(e.startswith("number") for e in earlier)
 
 
 # --------------------------------------------------------------------- tier 2 (soft, heuristic jury)

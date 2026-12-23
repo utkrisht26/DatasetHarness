@@ -88,6 +88,21 @@ JUDGE_BELONGS = (
     'only related to it. Return ONLY a JSON object: {{"about": "...", "belongs": "yes"}}.'
 )
 
+# Asked before a question is graded, when others were kept on its topic or from its page.
+# Placeholders: {earlier} (numbered), {question}. Told not to, a small writer still put the one
+# idea of a short passage into other words: "how did workers clean the deposits" and "what method
+# did workers use to remove the deposits". Comparing words does not find that. On real pairs
+# qwen3-vl:4b named all 5 rewordings and wrongly 2 of 7 others about the same thing, which costs
+# an input each. Shown a flagged pair by itself it said "no" every time, so nobody looks twice.
+JUDGE_REPEATS = (
+    "A dataset already has these questions:\n{earlier}\n\n"
+    "Someone proposes another one:\n{question}\n\n"
+    "Write `asks`: what the new question wants to know, in a few words. Then `same_as`: the "
+    "number of the question above that asks for the same thing in other words, or 0 if each of "
+    "them needs a different answer. Being about the same subject does not make two questions the "
+    'same. Return ONLY a JSON object: {{"asks": "...", "same_as": 0}}.'
+)
+
 # How a judge replies, when accuracy is graded. Asked for an overall view, small judges
 # forgive: gemma3:4b called "a list is searched in O(log n)" a simplification although its own
 # answer said O(n). Made to write down what is true next to each statement, the same model

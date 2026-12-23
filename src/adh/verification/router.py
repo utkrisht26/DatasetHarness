@@ -66,7 +66,8 @@ class VerificationRouter:
             elif is_media_modality(self.spec.modality):
                 self.dimensions = CAPTION_DIMENSIONS
 
-    def verify(self, candidate: Candidate) -> Verdict:
+    def verify(self, candidate: Candidate, *, earlier: tuple[str, ...] = ()) -> Verdict:
+        """The verdict on one candidate; ``earlier`` are kept questions it may not repeat."""
         # 0. structural sanity — an empty input is never a valid record
         if not candidate.input.strip():
             return Verdict(False, STAGE_QUALITY, "empty input")
@@ -94,12 +95,12 @@ class VerificationRouter:
                         "tier-3 verification has no x-verifier hook; skipping the "
                         "deterministic gate and grading with the jury alone"
                     )
-                return self._jury(candidate)
+                return self._jury(candidate, earlier=earlier)
             gate = self._gate(candidate)
             if gate.dropped:
                 return gate
-            return self._jury(candidate, verifier_result=gate.verifier_result)
-        return self._jury(candidate)
+            return self._jury(candidate, verifier_result=gate.verifier_result, earlier=earlier)
+        return self._jury(candidate, earlier=earlier)
 
     def check_asset(self, asset: Candidate) -> Verdict | None:
         """The deterministic gate on its own, or ``None`` when the job has no gate.
@@ -125,7 +126,9 @@ class VerificationRouter:
             verifier_result=result,
         )
 
-    def _jury(self, candidate: Candidate, *, verifier_result=None) -> Verdict:
+    def _jury(
+        self, candidate: Candidate, *, verifier_result=None, earlier: tuple[str, ...] = ()
+    ) -> Verdict:
         """Grade the candidate with the jury; reference-guided when a gold exists.
 
         ``candidate.reference`` (the Tier-1-style oracle input, ``None`` when absent)
@@ -134,10 +137,14 @@ class VerificationRouter:
         """
         min_score = self.spec.judge_config.min_score if self.spec.judge_config else 3.5
         extras = {}
-        if candidate.media is None and hasattr(self.judge, "off_topic"):  # a cheap question first
-            elsewhere = self.judge.off_topic(self.spec.description, candidate.input)
-            if elsewhere:
-                return Verdict(False, STAGE_JURY, elsewhere, verifier_result=verifier_result)
+        if candidate.media is None:  # two cheap questions first
+            unwanted = None
+            if hasattr(self.judge, "off_topic"):
+                unwanted = self.judge.off_topic(self.spec.description, candidate.input)
+            if not unwanted and earlier and hasattr(self.judge, "repeats"):
+                unwanted = self.judge.repeats(candidate.input, earlier)
+            if unwanted:
+                return Verdict(False, STAGE_JURY, unwanted, verifier_result=verifier_result)
         if candidate.media is not None and accepts_argument(self.judge.evaluate, "media_path"):
             extras["media_path"] = candidate.staged_path  # judge the caption by the picture
         elif candidate.source_text and accepts_argument(self.judge.evaluate, "source"):

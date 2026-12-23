@@ -44,6 +44,7 @@ from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
     JUDGE_BELONGS,
     JUDGE_OWN_ANSWER,
+    JUDGE_REPEATS,
     JUDGE_SENTENCES,
     MAX_CHECKS,
     render_caption_check,
@@ -80,7 +81,7 @@ _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
 ACCURACY_DIMENSIONS = frozenset({"accuracy", "correctness", "factuality", "truthfulness"})
 ACCURACY_FLOOR = 4.0
 _OWN_ANSWER_TOKENS = 250
-_BELONGS_TOKENS = 80
+_SHORT_TOKENS = 80
 _CALL_ATTEMPTS = 3
 _REPLY_ATTEMPTS = 2
 _RETRY_BACKOFF_SECONDS = (1.0, 4.0)
@@ -364,27 +365,48 @@ class LlmJuryPanel:
 
         A reply that cannot be read settles nothing: the question then counts as fitting.
         """
-        from langchain_core.messages import HumanMessage
-
         prompt = JUDGE_BELONGS.format(dataset=dataset, question=question)
-        for model_id, model in self._judges.items():
-            try:
-                reply = self._call(
-                    model_id,
-                    model,
-                    [HumanMessage(content=prompt)],
-                    schema=_BELONGS_SCHEMA,
-                    max_tokens=_BELONGS_TOKENS,
-                )
-            except ModelUnavailableError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - as in evaluate, a flaky judge is passed over
-                logger.warning("judge %s did not say whether a question fits: %s", model_id, exc)
-                continue
-            said = _first_object(message_text(reply)) or {}
+        for model_id in self._judges:
+            said = self._short_answer(model_id, prompt, _BELONGS_SCHEMA)
             if str(said.get("belongs")).strip().lower() == "no":
                 return f"{model_id}: off topic, about {said.get('about') or 'something else'}"
         return None
+
+    def repeats(self, question: str, earlier: tuple[str, ...]) -> str | None:
+        """Which of the ``earlier`` questions asks the same as ``question``, if any does.
+
+        Only the last judge is asked, as with the statements of an answer. A reply that cannot
+        be read settles nothing.
+        """
+        if not earlier:
+            return None
+        model_id = self.models[-1]
+        listed = "\n".join(f"{n}. {text}" for n, text in enumerate(earlier, 1))
+        prompt = JUDGE_REPEATS.format(earlier=listed, question=question)
+        said = self._short_answer(model_id, prompt, _repeats_schema(len(earlier)))
+        n = said.get("same_as")
+        if isinstance(n, int) and 1 <= n <= len(earlier):
+            return f'{model_id}: asks the same as "{earlier[n - 1]}"'
+        return None
+
+    def _short_answer(self, model_id: str, prompt: str, schema: dict) -> dict:
+        """One judge's reply to a question about a question; empty if it cannot be read."""
+        from langchain_core.messages import HumanMessage
+
+        try:
+            reply = self._call(
+                model_id,
+                self._judges[model_id],
+                [HumanMessage(content=prompt)],
+                schema=schema,
+                max_tokens=_SHORT_TOKENS,
+            )
+        except ModelUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - as in evaluate, a flaky judge is passed over
+            logger.warning("judge %s did not answer about a question: %s", model_id, exc)
+            return {}
+        return _first_object(message_text(reply)) or {}
 
     def _own_answer(self, model_id: str, model, question: str) -> str:
         """What this judge says to the question, asked once per question."""
@@ -461,6 +483,18 @@ _CHECKS_SCHEMA = {
         "additionalProperties": False,
     },
 }
+
+
+def _repeats_schema(n: int) -> dict:
+    return {
+        "type": "object",
+        "properties": {
+            "asks": {"type": "string", "maxLength": 100},
+            "same_as": {"type": "integer", "minimum": 0, "maximum": n},
+        },
+        "required": ["asks", "same_as"],
+        "additionalProperties": False,
+    }
 
 
 def _sentences_schema(n: int) -> dict:
@@ -592,6 +626,10 @@ class SwapConsistencyPanel:
     def off_topic(self, dataset: str, question: str) -> str | None:
         ask = getattr(self.inner, "off_topic", None)
         return ask(dataset, question) if ask is not None else None
+
+    def repeats(self, question: str, earlier: tuple[str, ...]) -> str | None:
+        ask = getattr(self.inner, "repeats", None)
+        return ask(question, earlier) if ask is not None else None
 
     def evaluate(
         self,

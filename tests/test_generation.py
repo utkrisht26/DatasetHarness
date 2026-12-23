@@ -426,6 +426,8 @@ def test_a_grounded_prompt_lets_the_passage_pick_the_subject():
     assert "write only what you are certain of" in from_memory
     # what is already covered comes after the passage, where a small model still heeds it
     assert grounded.index("Tokio steals tasks.") < grounded.index("How long is it?")
+    # and a passage with one idea in it may be passed over, rather than reworded
+    assert "nothing else to ask" in grounded and "nothing else to ask" not in from_memory
 
 
 def test_llm_generator_clean_json_needs_no_reask():

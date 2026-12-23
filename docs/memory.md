@@ -116,6 +116,10 @@ text and for images with captions, and never ships filler.
   The judges are now asked only that, about the question alone, in about 4 s each. On 18 questions
   qwen3-vl:4b was right on 17 and refused every one of the eight that did not belong. It also
   refused the Eifel aqueduct, not knowing that it is Roman. gemma3:4b lets most of them through.
+- **A question may not repeat another** (`LlmJuryPanel.repeats`). Two of six live records asked how
+  the deposits of one aqueduct were removed: a short passage was used twice and held one idea. The
+  writer may now pass such a passage over, and a judge compares questions by meaning. References to
+  figures ("as seen in Figure 1e") are refused with those to "the source" (`quality.py`).
 - **Keyless pictures and clips**: Open Images (first: no quota, labels confirmed by people),
   Wikimedia Commons (also video, as WebM), Openverse (`src/adh/channels/media/`). A busy or
   exhausted source is dropped for the run; the only one left is waited for, up to five minutes,

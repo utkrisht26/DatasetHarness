@@ -38,7 +38,7 @@ GENERATION_GROUNDING_RULES = (
     "to five full sentences that explain it with the names and figures the material gives, and "
     "add nothing it does not say. The record must be standalone: the question makes sense to "
     "someone who has never seen this material, and neither field may mention it "
-    '("the provided index", "this excerpt", "the source", ...). If the material contains no '
+    '("the provided index", "this excerpt", "the source", ...) or its figures and tables. If the material contains no '
     "substantive information about the Topic (e.g. a navigation page, job listing, or unrelated "
     'subject), return {"skip": <one-line reason>} instead.'
 )
@@ -70,6 +70,10 @@ GENERATION_SHAPE_GRADED = (
 GENERATION_AVOID = (
     "The dataset already has the questions below. Ask about something that none of them asks "
     "about; a rewording is worthless.\n{inputs}"
+)
+# Added when there is reference material: a short passage may hold one idea and no more.
+GENERATION_NOTHING_LEFT = (
+    'If the material explains nothing else, return {"skip": "nothing else to ask"} instead.'
 )
 
 # Follow-up turn sent once when the first reply did not parse as JSON.
@@ -119,5 +123,7 @@ def render_generation_prompt(seed: SeedPoint, spec: JobSpec, *, grounding: str =
         lines.append(
             "\n" + GENERATION_AVOID.format(inputs="\n".join(f"- {text}" for text in seed.avoid))
         )
+        if grounding.strip():
+            lines.append(GENERATION_NOTHING_LEFT)
     lines.append("\n" + generation_shape_instructions(spec.verifiability_tier, spec.modality))
     return "\n".join(lines)

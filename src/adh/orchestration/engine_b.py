@@ -90,7 +90,7 @@ MAX_CONSECUTIVE_OUTAGES = 3
 MAX_UNANSWERED = 3
 # Earlier questions on the same topic shown to the generator so it writes a new one.
 AVOID_RECENT = 8
-_AVOID_CHARS = 160
+_AVOID_CHARS = 240
 
 
 @dataclass
@@ -427,7 +427,12 @@ def _generate_and_verify(
                 continue
             # Verified before anything is recorded: an outage half way leaves the seed open.
             judged = [
-                (cand, router.verify(cand) if novelty.is_novel(_novelty_key(cand)) else None)
+                (
+                    cand,
+                    router.verify(cand, earlier=covered.near(cand))
+                    if novelty.is_novel(_novelty_key(cand))
+                    else None,
+                )
                 for cand in cands
             ]
         except SeedSkipped as exc:
@@ -531,19 +536,30 @@ def _record_rejection(state, cand: Candidate, verdict: Verdict) -> None:
 
 
 class _Covered:
-    """Accepted questions per aspect, newest last, for the generator to steer away from."""
+    """Accepted questions per aspect and page, newest last, which are not to be asked again."""
 
     def __init__(self, kept: list[tuple[Candidate, Verdict]]) -> None:
         self._inputs: dict[str, list[str]] = defaultdict(list)
+        self._by_page: dict[str, list[str]] = defaultdict(list)
         for cand, _ in kept:
             self.add(cand)
 
     def add(self, cand: Candidate) -> None:
         if cand.media is None:
-            self._inputs[cand.aspect_id].append(" ".join(cand.input.split())[:_AVOID_CHARS])
+            text = " ".join(cand.input.split())[:_AVOID_CHARS]
+            self._inputs[cand.aspect_id].append(text)
+            if cand.source_url:
+                self._by_page[cand.source_url].append(text)
 
     def recent(self, aspect_id: str) -> tuple[str, ...]:
         return tuple(self._inputs[aspect_id][-AVOID_RECENT:])
+
+    def near(self, cand: Candidate) -> tuple[str, ...]:
+        """The questions ``cand`` may repeat: a page can serve more than one aspect."""
+        if cand.media is not None:
+            return ()
+        same_page = self._by_page[cand.source_url or ""][-AVOID_RECENT:]
+        return tuple(dict.fromkeys([*self.recent(cand.aspect_id), *same_page]))
 
 
 # --------------------------------------------------------------------- curation stage

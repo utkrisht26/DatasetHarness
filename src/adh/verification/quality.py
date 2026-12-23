@@ -39,7 +39,10 @@ _SOURCE_REFERENCE_RE = re.compile(
     r"(?:(?:does|do|did)\s+not\s+|doesn't\s+|only\s+|also\s+)?"
     r"(?:explain|mention|state|say|describe|specif(?:y|ie))s?\b"
     r"|\b(?:according\s+to|as\s+(?:described|stated|mentioned|noted|explained)\s+in)\s+"
-    r"(?:the|this)\s+(?:material|passage|text|article|source)\b",
+    r"(?:the|this)\s+(?:material|passage|text|article|source)\b"
+    # "as seen in Figure 1e": a text record has no figures
+    r"|\b(?:in|see|by|from)\s+fig(?:ures?|s)?\.?\s+S?\d+[a-z]?\b"
+    r"|\b(?:see|(?:as|seen|shown|given|listed)\s+in)\s+table\s+S?\d+[a-z]?\b",
     re.IGNORECASE,
 )
 _STOPWORDS = frozenset(

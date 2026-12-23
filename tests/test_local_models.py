@@ -484,6 +484,31 @@ def test_judges_are_asked_whether_a_question_belongs(monkeypatch, a, b, expected
     assert jury.SwapConsistencyPanel(panel).off_topic(DATASET, "How was it built?") == expected
 
 
+EARLIER = ("How long was it?", "How did workers clean the deposits?")
+
+
+@pytest.mark.parametrize(
+    "reply, expected",
+    [
+        (
+            '{"asks": "how deposits were removed", "same_as": 2}',
+            f'b: asks the same as "{EARLIER[1]}"',
+        ),
+        ('{"asks": "who paid for it", "same_as": 0}', None),
+        ('{"asks": "who paid for it", "same_as": 7}', None),
+        ("lovely question", None),
+    ],
+)
+def test_the_last_judge_is_asked_whether_a_question_was_asked_before(monkeypatch, reply, expected):
+    first, last = Scripted("{}"), Scripted(reply)
+    panel = jury.SwapConsistencyPanel(_panel(monkeypatch, a=first, b=last))
+
+    assert panel.repeats("How were deposits removed?", EARLIER) == expected
+    assert not _prompts(first) and "2. How did workers clean" in _prompts(last)[0]
+    assert panel.repeats("How were deposits removed?", ()) is None
+    assert len(_prompts(last)) == 1  # with nothing to compare, nothing is asked
+
+
 def test_an_outage_does_not_make_a_question_fit(monkeypatch):
     panel = _panel(monkeypatch, a=Scripted(*[ConnectionError("refused")] * 3))
 
