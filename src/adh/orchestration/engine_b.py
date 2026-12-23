@@ -65,6 +65,7 @@ from adh.delivery import (
     write_dataset,
 )
 from adh.generation.media_packager import package_asset
+from adh.generation.models import make_candidate_id
 from adh.llm import ModelUnavailableError, Outage, TokenUsage, UsageTracker
 from adh.verification import JudgePanel, VerificationRouter, Verdict, build_judge
 
@@ -426,15 +427,7 @@ def _generate_and_verify(
                 _finish_seed(work, state, seed)  # durable evidence even if every seed fails
                 continue
             # Verified before anything is recorded: an outage half way leaves the seed open.
-            judged = [
-                (
-                    cand,
-                    router.verify(cand, earlier=covered.near(cand))
-                    if novelty.is_novel(_novelty_key(cand))
-                    else None,
-                )
-                for cand in cands
-            ]
+            judged = [_judged(cand, router, novelty, covered) for cand in cands]
         except SeedSkipped as exc:
             logger.info("seed %s skipped: %s", seed.seed_id, exc.reason)
             state.counters["skipped_grounding"] += 1
@@ -482,6 +475,22 @@ def _generate_and_verify(
         state.outage = "the last seed(s) could not reach a model"
         return MODEL_UNAVAILABLE
     return None
+
+
+def _judged(
+    cand: Candidate, router: VerificationRouter, novelty, covered: _Covered
+) -> tuple[Candidate, Verdict | None]:
+    """The candidate as approved, and the verdict; ``None`` for one that is not new."""
+    if not novelty.is_novel(_novelty_key(cand)):
+        return cand, None
+    verdict = router.verify(cand, earlier=covered.near(cand))
+    if verdict.kept and verdict.output:
+        cand = replace(
+            cand,
+            output=verdict.output,
+            candidate_id=make_candidate_id(cand.job_id, cand.aspect_id, cand.input, verdict.output),
+        )
+    return cand, verdict
 
 
 def _count_unanswered(work: Path, state: _BState, seeds: list) -> int:

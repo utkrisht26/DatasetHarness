@@ -116,6 +116,10 @@ text and for images with captions, and never ships filler.
   The judges are now asked only that, about the question alone, in about 4 s each. On 18 questions
   qwen3-vl:4b was right on 17 and refused every one of the eight that did not belong. It also
   refused the Eifel aqueduct, not knowing that it is Roman. gemma3:4b lets most of them through.
+- **An unsupported ending is cut, not the record** (`jury._without_ending`). In one live run 10 of
+  14 rejections were sentences without support, mostly a closing remark on what it all meant, and
+  2 of 16 records were left. The sentences before it have been found in the source one by one, so
+  they are graded alone. An unsupported sentence further up still drops the record.
 - **A question may not repeat another** (`LlmJuryPanel.repeats`). Two of six live records asked how
   the deposits of one aqueduct were removed: a short passage was used twice and held one idea. The
   writer may now pass such a passage over, and a judge compares questions by meaning. References to

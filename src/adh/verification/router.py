@@ -174,6 +174,7 @@ class VerificationRouter:
             verifier_result=verifier_result,
             judge_scores=panel.scores or None,
             judge_models=panel.models,
+            output=panel.shortened,
         )
 
     def _load_rubric(self) -> str:

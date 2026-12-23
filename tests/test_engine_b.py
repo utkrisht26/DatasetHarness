@@ -94,6 +94,27 @@ def test_a_question_asked_before_in_other_words_is_not_kept(minimal_spec_dict, t
     assert question.startswith("again") and all(e.startswith("number") for e in earlier)
 
 
+def test_a_shortened_answer_is_the_one_that_is_delivered(minimal_spec_dict, tmp_path):
+    class Judge(HeuristicJudge):
+        def evaluate(self, *, output, **kwargs):
+            result = super().evaluate(output=output, **kwargs)
+            return replace(result, shortened=output.removesuffix(" It was grand."))
+
+    class Writer(HeuristicGenerator):
+        def generate(self, seed, **kwargs):
+            written = super().generate(seed, **kwargs)
+            return [replace(c, output=f"{c.output} It was grand.") for c in written]
+
+    spec = _spec(minimal_spec_dict, target_size={"records": 3})
+    _seed_corpus(spec, tmp_path)
+
+    first = _run_b(spec, tmp_path, judge=Judge(), generator=Writer())
+    again = _run_b(spec, tmp_path, judge=Judge(), generator=Writer())  # read back from disk
+
+    for result in (first, again):
+        assert result.records and not [r for r in result.records if "grand" in r.output]
+
+
 # --------------------------------------------------------------------- tier 2 (soft, heuristic jury)
 def test_engine_b_end_to_end_soft(minimal_spec_dict, tmp_path):
     spec = _spec(minimal_spec_dict, target_size={"records": 12})

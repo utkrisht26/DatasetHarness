@@ -126,6 +126,8 @@ these two for every role. `adh doctor` shows what is missing, and asks each mode
 - **Records say only what their source says.** Each judge copies the words of the source that
   support a statement, and those words are looked up; a statement without them drops the record.
   The last judge looks at each disputed statement once more, so list the most careful one last.
+  If only the ending has no support ("This ensured clean water for the city"), it is cut and the
+  rest is graded.
 - **Records are standalone.** The generator writes records that never mention their source
   material, and returns a skip for grounding chunks with nothing to teach (navigation pages,
   job listings); the quality filter rejects records that refer to "the provided context".

@@ -27,6 +27,9 @@ class Verdict:
     verifier_result: VerifierResult | None = None
     judge_scores: dict[str, float] | None = None
     judge_models: tuple[str, ...] = field(default_factory=tuple)
+    # The answer that was approved, when the jury cut an ending without support. Whoever keeps
+    # the candidate has to use it, so it is not saved with the verdict.
+    output: str | None = None
 
     @property
     def dropped(self) -> bool:

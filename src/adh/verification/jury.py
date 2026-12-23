@@ -29,7 +29,9 @@ import json
 import logging
 import re
 import time
+from collections.abc import Collection
 from dataclasses import dataclass, field
+from itertools import takewhile
 from typing import Protocol, runtime_checkable
 
 from adh.contract import is_media_modality
@@ -66,6 +68,7 @@ _CODE_BLOCK_RE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MAX_TOKENS = 700
 _MAX_SENTENCES = 8  # what a reply of that length can go through
+_MIN_REST = 0.5  # of an answer, for it to be graded without its ending
 _MIN_SENTENCE = 15  # letters and digits; a heading is read with what follows it
 # Looking up what a judge quotes: words of four letters or more, most of them close together.
 _QUOTE_WORD_RE = re.compile(r"[^\W\d_]{4,}")
@@ -94,6 +97,8 @@ class PanelResult:
     models: tuple[str, ...]
     # Reasons to reject whatever the mean says, e.g. a false statement one judge found.
     objections: tuple[str, ...] = ()
+    # What was graded, when it is less than the output: its ending had no support in the source.
+    shortened: str | None = None
 
     @property
     def overall(self) -> float:
@@ -203,16 +208,23 @@ class LlmJuryPanel:
         accuracy = not ACCURACY_DIMENSIONS.isdisjoint(dimensions)
         ask_first = unaided and accuracy
         checked: str | None = None  # the judge that has checked each sentence with the source
+        shortened: str | None = None
         if source and accuracy and media_path is None:
             # Asked once, also when the grading is done twice.
             false = {} if response_first else self._unsupported(output, source)
             checked = self.models[-1] if false is not None else None
             if false:
-                return PanelResult(
-                    scores={d: 0.0 for d in dimensions},
-                    models=(checked,),
-                    objections=tuple(f"{checked}: {why}" for why in false.values()),
+                shortened = _without_ending(output, false.keys())
+                if shortened is None:
+                    return PanelResult(
+                        scores={d: 0.0 for d in dimensions},
+                        models=(checked,),
+                        objections=tuple(f"{checked}: {why}" for why in false.values()),
+                    )
+                logger.info(
+                    "%s cut the ending of an answer: %s", checked, "; ".join(false.values())
                 )
+                output = shortened
         if media_path is not None:
             messages = _caption_messages(output, dimensions, media_path)
 
@@ -264,7 +276,9 @@ class LlmJuryPanel:
             if objections:
                 break  # the record is out, whatever the others would say
         mean = {d: round(sum(v) / len(v), 3) if v else 0.0 for d, v in per_dim.items()}
-        return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
+        return PanelResult(
+            scores=mean, models=tuple(used), objections=tuple(objections), shortened=shortened
+        )
 
     def _grades(
         self, model_id: str, model, messages: list, note: str, dimensions: tuple[str, ...]
@@ -535,6 +549,25 @@ def _sentences(text: str) -> list[str]:
     return [*head, " ".join(rest)] if rest else head
 
 
+def _without_ending(text: str, unsupported: Collection[str]) -> str | None:
+    """``text`` up to its ``unsupported`` ending, or ``None`` where that is no way out.
+
+    Small writers like to close with what it all meant ("This ensured clean water for the
+    city"), which the source does not say. Up to there each sentence has been found in it. An
+    unsupported sentence further up stays a reason to reject, because the next may lean on it.
+    """
+    sentences = _sentences(text)
+    kept = list(takewhile(lambda s: s not in unsupported, sentences))
+    ending = sentences[len(kept) :]
+    if not kept or not ending or any(s not in unsupported for s in ending):
+        return None
+    start = text.find(ending[0])
+    rest = text[: max(start, 0)].rstrip()
+    if len(rest) < len(text) * _MIN_REST or _CODE_BLOCK_RE.search(text, start):
+        return None
+    return rest
+
+
 def _checks(payload: dict) -> list[dict]:
     checks = payload.get("checks")
     return [c for c in checks if isinstance(c, dict)] if isinstance(checks, list) else []
@@ -647,6 +680,9 @@ class SwapConsistencyPanel:
         if source and accepts_argument(self.inner.evaluate, "source"):
             kwargs["source"] = source
         passes = [self.inner.evaluate(**kwargs)]
+        shortened = passes[0].shortened
+        if shortened:
+            kwargs["output"] = shortened
         if not passes[0].objections and accepts_argument(self.inner.evaluate, "response_first"):
             passes.append(self.inner.evaluate(**kwargs, response_first=True))
         models: list[str] = []
@@ -661,7 +697,9 @@ class SwapConsistencyPanel:
             d: round(sum(p.scores.get(d, 0.0) for p in scored) / len(scored), 3) for d in dimensions
         }
         objections = tuple(dict.fromkeys(o for p in scored for o in p.objections))
-        return PanelResult(scores=mean, models=tuple(models), objections=objections)
+        return PanelResult(
+            scores=mean, models=tuple(models), objections=objections, shortened=shortened
+        )
 
 
 def accepts_argument(function, name: str) -> bool:

@@ -692,14 +692,56 @@ def test_a_sentence_the_source_does_not_say_ends_it_before_the_grading(monkeypat
     """Grading a whole answer, both judges passed "mandated" where the source had "were built"."""
     a = Scripted()
     b = Scripted(
-        _looked_up(("reaches a height of 28.5m", "right"), ("used 20,400 blocks", "wrong")),
+        _looked_up(("used 20,400 blocks", "wrong"), ("reaches a height of 28.5m", "right")),
         _answer("used 20,400 blocks", "wrong"),
     )
 
-    result = _grade(_panel(monkeypatch, a=a, b=b))
+    result = _grade(_panel(monkeypatch, a=a, b=b), output=f"{BLOCKS} {HEIGHT}")
 
     assert result.objections == (f'b: "{BLOCKS}" is not in the source',)
     assert a.calls == [] and BLOCKS in _prompts(b)[1] and HEIGHT not in _prompts(b)[1]
+
+
+def test_an_ending_without_support_is_cut_and_the_rest_graded(monkeypatch):
+    """Small writers close with what it all meant; whole records were lost to that."""
+    ending = "This showed the world the greatness of Rome."
+    check = {"claim": "It is 28.5 m high", "fact": "a height of 28.5m", "verdict": "right"}
+    a = Scripted(*[json.dumps({"checks": [check], **SCORES})] * 2)
+    b = Scripted(
+        _looked_up(
+            ("reaches a height of 28.5m", "right"),
+            ("used 20,400 blocks", "right"),
+            ("not in the source", "wrong"),
+        ),
+        _answer("not in the source", "wrong"),
+        *[json.dumps({"reasoning": "Clear.", **SCORES})] * 2,
+    )
+    panel = jury.SwapConsistencyPanel(_panel(monkeypatch, a=a, b=b))
+
+    result = _grade(panel, output=f"{HEIGHT} {BLOCKS} {ending}")
+
+    assert result.objections == () and result.models == ("a", "b")
+    assert result.shortened == f"{HEIGHT} {BLOCKS}"
+    graded = _prompts(a) + _prompts(b)[2:]
+    assert len(graded) == 4 and not [p for p in graded if ending in p]
+
+
+@pytest.mark.parametrize(
+    "text, unsupported, rest",
+    [
+        (
+            f"{HEIGHT}\n\n{BLOCKS} It was grand and famous.",
+            ["It was grand and famous."],
+            f"{HEIGHT}\n\n{BLOCKS}",
+        ),
+        (f"{HEIGHT} {BLOCKS}", [HEIGHT], None),  # what follows may lean on it
+        (f"{HEIGHT} {BLOCKS}", [HEIGHT, BLOCKS], None),
+        (f"It was high and wide. {HEIGHT} {BLOCKS}", [HEIGHT, BLOCKS], None),  # too little is left
+        (f"{HEIGHT} {BLOCKS}\n```\nx = 1\n```", [BLOCKS], None),  # the code would go as well
+    ],
+)
+def test_only_the_ending_of_an_answer_is_cut(text, unsupported, rest):
+    assert jury._without_ending(text, unsupported) == rest
 
 
 def test_checked_sentences_are_not_checked_again_while_grading(monkeypatch):
