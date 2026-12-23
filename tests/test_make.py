@@ -282,6 +282,18 @@ def test_a_larger_target_continues_the_same_run(eyes, tmp_path):  # noqa: F811
     assert len(eyes.captioned) == 4
 
 
+def test_changed_judge_settings_do_not_go_unmentioned(eyes, tmp_path):  # noqa: F811
+    _make(tmp_path, 1)
+    spec = _spec(2)
+    judges = spec.judge_config.model_copy(update={"min_score": 4.5})
+    stricter = spec.model_copy(update={"judge_config": judges})
+
+    result = _make(tmp_path, 2, spec=stricter)
+
+    assert result.records == 2
+    assert any("judge_config has changed" in note for note in result.notes)
+
+
 def test_a_different_question_needs_a_fresh_start(eyes, tmp_path):  # noqa: F811
     _make(tmp_path, 1)
     other = _spec(1).model_copy(update={"description": "pictures of boats"})

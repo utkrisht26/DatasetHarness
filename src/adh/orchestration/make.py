@@ -252,6 +252,11 @@ def _plan(run: _Run, usage: UsageTracker | None) -> FetchPlan:
                 f"{run.work} holds a run made with a different {', '.join(changed)}; "
                 "start over with --fresh, or choose another --work-dir"
             )
+        if stored.judge_config != run.spec.judge_config:
+            run.notes.append(
+                "judge_config has changed: records approved before that are kept as they were "
+                "judged; start over with --fresh to judge all of them the new way"
+            )
         if stored != run.spec:
             save_spec(run.work, run.spec)  # e.g. a larger target: the plan still fits
         if plan.sources or plan.synthesis_aspects:

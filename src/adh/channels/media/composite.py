@@ -28,6 +28,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
 from adh.contract import JobSpec
+from adh.llm import Outage, classify_outage
 from adh.net import SourceExhaustedError
 
 from .provider import MediaHit, MediaProvider
@@ -95,6 +96,7 @@ class CompositeMediaProvider:
 
         merged: list[MediaHit] = []
         seen_urls: set[str] = set()
+        unreachable: list[str] = []
         # capability fan-out: don't spend irrelevant backends
         capable = [p for p in self.providers if wanted is None or wanted & _types_of(p)]
         for provider in capable:
@@ -122,6 +124,8 @@ class CompositeMediaProvider:
                     query,
                     exc,
                 )
+                if classify_outage(exc) is Outage.TRANSIENT:
+                    unreachable.append(f"{type(provider).__name__}: {exc}")
                 continue
             for hit in hits:
                 if wanted is not None and hit.media_type not in wanted:
@@ -135,8 +139,8 @@ class CompositeMediaProvider:
                 if len(merged) >= limit:
                     return merged
         out = [self._out_of_quota[type(p)] for p in capable if type(p) in self._out_of_quota]
-        if out and not merged:
-            raise SourceExhaustedError("; ".join(out))
+        if not merged and (out or unreachable):  # "nothing found" would be a guess
+            raise SourceExhaustedError("; ".join(out + unreachable))
         return merged
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:

@@ -157,6 +157,23 @@ def test_a_source_that_stays_busy_is_not_an_empty_result(patience, busy):
     assert sum(patience) <= 300
 
 
+class Offline(Busy):
+    def search(self, query, *, limit, media_types=None):
+        if self.refusals:
+            self.refusals -= 1
+            raise ConnectionError("network is unreachable")
+        return super().search(query, limit=limit, media_types=media_types)
+
+
+def test_a_lost_network_is_not_an_empty_result():
+    """A top-up search without a network ended the run as "no further assets"."""
+    composite = CompositeMediaProvider([Offline(1)])
+
+    with pytest.raises(SourceExhaustedError, match="Offline: network is unreachable"):
+        composite.search("waves", limit=5)
+    assert composite.search("waves", limit=5)  # the network is back: it is asked again
+
+
 def test_with_another_source_left_nobody_waits(patience):
     backup = InMemoryMediaProvider(
         hits=[MediaHit("b", "p", "e", title="waves", media_type="video", content=b"x")],
