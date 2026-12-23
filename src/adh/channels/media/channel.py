@@ -153,7 +153,7 @@ class MediaChannel:
             try:
                 if clip is None:
                     data = hit.content if hit.content is not None else provider.download(hit)
-                    clip = staging.stage(ctx.job_id, data, ext=ext, meta=meta)
+                    clip = staging.stage(ctx.job_id, data, ext=ext)
             except StorageBudgetExceeded as exc:
                 logger.warning("media storage budget reached for job %s: %s", ctx.job_id, exc)
                 break
@@ -167,6 +167,7 @@ class MediaChannel:
             if clip.sha256 in seen_shas:  # identical bytes re-surfaced: keep one chunk
                 continue
             seen_shas.add(clip.sha256)
+            staging.write_meta(clip, meta)  # not before: the file may be another hit's
 
             measured = _measure(clip)
             if measured is not None:
