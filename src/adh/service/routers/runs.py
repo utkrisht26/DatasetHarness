@@ -28,7 +28,9 @@ import logging
 import threading
 import time
 import uuid
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Annotated, Callable
 
@@ -92,12 +94,17 @@ class RunsService:
     def get(self, run_id: str) -> RunRecord | None:
         return self.store.get(run_id)
 
+    def require(self, run_id: str) -> RunRecord:
+        """The run's record; ``KeyError`` when there is no such run."""
+        if (record := self.store.get(run_id)) is None:
+            raise KeyError(run_id)
+        return record
+
     def list(self) -> list[RunRecord]:
         return self.store.list()
 
     def events(self, run_id: str, *, after_sequence: int = 0, limit: int = 200) -> list[dict]:
-        if self.store.get(run_id) is None:
-            raise KeyError(run_id)
+        self.require(run_id)
         return self.store.load_events(run_id, after_sequence=after_sequence, limit=limit)
 
     # ------------------------------------------------------------------ actions
@@ -115,9 +122,7 @@ class RunsService:
         queued for discovery before this returns. The provenance note is written
         between create and queue so the worker can never race it.
         """
-        record = self.store.get(run_id)
-        if record is None:
-            raise KeyError(run_id)
+        record = self.require(run_id)
         if not record.is_terminal:
             raise RunConflictError(
                 f"run {run_id!r} is {record.status.value!r}; only a finished "
@@ -141,8 +146,7 @@ class RunsService:
 
     def get_spec(self, run_id: str) -> JobSpec:
         """The run's saved spec — what an edit-restart editor prefills from."""
-        if self.store.get(run_id) is None:
-            raise KeyError(run_id)
+        self.require(run_id)
         spec = self.store.load_spec(run_id)
         if spec is None:
             raise FileNotFoundError(f"run {run_id!r} has no saved spec")
@@ -150,9 +154,7 @@ class RunsService:
 
     def approve(self, run_id: str, decision: ApprovalDecision) -> RunRecord:
         with self._lock:
-            record = self.store.get(run_id)
-            if record is None:
-                raise KeyError(run_id)
+            record = self.require(run_id)
             if record.status is not RunStatus.AWAITING_APPROVAL:
                 raise RunConflictError(
                     f"run {run_id!r} is {record.status.value!r}, not awaiting approval"
@@ -169,9 +171,7 @@ class RunsService:
         that transition is the re-entrancy guard.
         """
         with self._lock:
-            record = self.store.get(run_id)
-            if record is None:
-                raise KeyError(run_id)
+            record = self.require(run_id)
             if record.status is not RunStatus.SUCCEEDED:
                 raise RunConflictError(
                     f"run {run_id!r} is {record.status.value!r}; only a succeeded run can be built"
@@ -196,9 +196,7 @@ class RunsService:
 
     def cancel(self, run_id: str) -> RunRecord:
         with self._lock:
-            record = self.store.get(run_id)
-            if record is None:
-                raise KeyError(run_id)
+            record = self.require(run_id)
             if record.status not in (
                 RunStatus.DISCOVERING,
                 RunStatus.AWAITING_APPROVAL,
@@ -366,7 +364,7 @@ class RunsService:
         record = self.store.get(run_id)
         job_id = record.job_id if record else ""
         state = load_state(run_dir, job_id)
-        state.notes = list(state.notes) + [note]
+        state.notes = [*state.notes, note]
         save_state(run_dir, state)
         self.store.set_status(run_id, RunStatus.SUCCEEDED)
 
@@ -497,16 +495,13 @@ def _list_item(runs: RunsService, record: RunRecord) -> RunListItemOut:
     """One runs-list row: spend from the run's state, records from its dataset."""
     state = load_state(runs.store.run_dir(record.run_id), record.job_id)
     summary = runs.dataset_summary(record.run_id)
-    records = None
-    build_metrics = None
+    records = build_metrics = None
     if summary is not None:
         counts = summary.get("counts") or {}
         total = counts.get("total_records", counts.get("accepted"))
         records = total if isinstance(total, int) else None
-        try:
+        with suppress(ValidationError):  # a malformed summary must not break the whole list
             build_metrics = MetricsOut.model_validate(summary.get("metrics") or {})
-        except ValidationError:  # a malformed summary must not break the whole list
-            build_metrics = None
     return RunListItemOut(
         **_summary(record).model_dump(),
         metrics=MetricsOut(**state.metrics.to_dict()),
@@ -554,6 +549,21 @@ def _plan_out(plan: FetchPlan) -> PlanOut:
 
 
 # ------------------------------------------------------------------ the router
+@contextmanager
+def _http_errors(run_id: str) -> Iterator[None]:
+    """Answer what a run action raises with the status code a client expects."""
+    try:
+        yield
+    except KeyError:
+        raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from None
+    except RunConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    except JobSpecError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+
 def build_runs_router(runs: RunsService) -> APIRouter:
     router = APIRouter(tags=["runs"])
 
@@ -567,9 +577,8 @@ def build_runs_router(runs: RunsService) -> APIRouter:
 
     @router.get("/{run_id}")
     def get_run(run_id: RunIdPath) -> RunOut:
-        record = runs.get(run_id)
-        if record is None:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}")
+        with _http_errors(run_id):
+            record = runs.require(run_id)
         plan = runs.store.load_plan(run_id)
         state = load_state(runs.store.run_dir(run_id), record.job_id)
         return RunOut(
@@ -586,18 +595,14 @@ def build_runs_router(runs: RunsService) -> APIRouter:
         limit: Annotated[int, Query(ge=1, le=1_000)] = 200,
     ) -> list[TelemetryEventOut]:
         """Ordered, durable execution events; ``after`` supports live polling."""
-        try:
-            return [
-                TelemetryEventOut.model_validate(event)
-                for event in runs.events(run_id, after_sequence=after, limit=limit)
-            ]
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
+        with _http_errors(run_id):
+            events = runs.events(run_id, after_sequence=after, limit=limit)
+        return [TelemetryEventOut.model_validate(event) for event in events]
 
     @router.post("/{run_id}/approve")
     def approve_run(run_id: RunIdPath, body: ApprovalRequest) -> RunSummaryOut:
-        if runs.get(run_id) is None:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}")
+        with _http_errors(run_id):
+            runs.require(run_id)
         plan = runs.store.load_plan(run_id)
         if plan is None:
             raise HTTPException(
@@ -616,62 +621,38 @@ def build_runs_router(runs: RunsService) -> APIRouter:
             approve_synthesis=body.approve_synthesis,
             reason=body.reason or "api approval",
         )
-        try:
+        with _http_errors(run_id):
             return _summary(runs.approve(run_id, decision))
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
-        except RunConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
 
     @router.post("/{run_id}/cancel")
     def cancel_run(run_id: RunIdPath) -> RunSummaryOut:
-        try:
+        with _http_errors(run_id):
             return _summary(runs.cancel(run_id))
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
-        except RunConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
 
     @router.get("/{run_id}/spec")
     def get_run_spec(run_id: RunIdPath) -> JobSpec:
         """The run's saved spec — the prefill source for edit-and-restart."""
-        try:
+        with _http_errors(run_id):
             return runs.get_spec(run_id)
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from None
 
     @router.post("/{run_id}/restart", status_code=202)
     def restart_run(run_id: RunIdPath, body: RestartRequest | None = None) -> RunSummaryOut:
         """Start a NEW run from a finished (terminal) one — same saved spec, or an
         edited one passed as ``{"spec": {...}}`` in the body."""
-        try:
+        with _http_errors(run_id):
             return _summary(runs.restart(run_id, body.spec if body is not None else None))
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from None
-        except RunConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
 
     @router.post("/{run_id}/build", status_code=202)
     def build_run(run_id: RunIdPath) -> RunSummaryOut:
         """Kick off Engine B (synthesis + curation) over a succeeded run's corpus."""
-        try:
+        with _http_errors(run_id):
             return _summary(runs.build(run_id))
-        except KeyError:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}") from None
-        except RunConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from None
-        except JobSpecError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from None
 
     @router.get("/{run_id}/dataset")
     def get_dataset(run_id: RunIdPath) -> dict:
         """The Engine B summary once a dataset has been built, else 404."""
-        if runs.get(run_id) is None:
-            raise HTTPException(status_code=404, detail=f"unknown run {run_id!r}")
+        with _http_errors(run_id):
+            runs.require(run_id)
         summary = runs.dataset_summary(run_id)
         if summary is None:
             raise HTTPException(
