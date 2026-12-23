@@ -237,12 +237,13 @@ class LlmJuryPanel:
                 continue
             text = message_text(response)
             reply = _parse_reply(text, dimensions)
-            if reply is None:
+            # Marks for accuracy with no statement looked at are a failed reply as well.
+            if reply is None or (note == "checks" and not _checks(reply[1])):
                 logger.warning(
                     "judge %s dropped out of the panel: reply had no JSON object with all of "
                     "%s; reply head: %.200r",
                     model_id,
-                    list(dimensions),
+                    [*(["checks"] if note == "checks" else []), *dimensions],
                     text[:200],
                 )
                 continue
@@ -449,7 +450,7 @@ def _wrong_statements(payload: dict, source: str | None = None) -> dict[str, str
     found = {}
     for check in _checks(payload):
         claim, fact = str(check.get("claim", "")), str(check.get("fact", ""))
-        if _verdict(check) == "wrong":
+        if _verdict(check) != "right":  # "partly", from a model no schema holds to two words
             found[claim] = f'"{claim}" is wrong: {fact}'
         elif source and not _backed_by(source, claim, fact):
             found[claim] = f'"{claim}" is not in the source'
