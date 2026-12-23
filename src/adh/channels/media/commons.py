@@ -14,12 +14,12 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Collection
 from dataclasses import dataclass
 from itertools import chain, zip_longest
 from typing import Any
 
-from ._http import file_bytes, get_json, new_client
+from ._http import HttpDownloads, get_json
 from .provider import MediaHit
 
 _API_URL = "https://commons.wikimedia.org/w/api.php"
@@ -32,7 +32,7 @@ _MAX_VIDEO_SIDE = 1920
 
 
 @dataclass
-class CommonsMediaProvider:
+class CommonsMediaProvider(HttpDownloads):
     """Free-licensed image and video search on commons.wikimedia.org."""
 
     client: Any = None
@@ -77,15 +77,6 @@ class CommonsMediaProvider:
         ranked = sorted(pages, key=lambda page: page.get("index", 0))
         hits = (_hit(page, (page.get(prop) or [{}])[0], kind) for page in ranked)
         return [hit for hit in hits if hit is not None]
-
-    def download(self, hit: MediaHit) -> Iterable[bytes]:
-        with self._http().stream("GET", hit.download_url) as response:
-            yield from file_bytes(response)
-
-    def _http(self):
-        if self.client is None:
-            self.client = new_client()
-        return self.client
 
 
 def _error(payload: dict, field: str) -> str:

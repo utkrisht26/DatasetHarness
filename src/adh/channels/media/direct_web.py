@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
 from urllib.parse import urljoin, urlsplit
@@ -103,12 +103,9 @@ class _HtmlMediaExtractor(HTMLParser):
             self._in_title = True
         elif tag == "img":
             self._add_img(a)
-        elif tag == "video":
-            if a.get("poster"):
+        elif tag in ("video", "source"):
+            if tag == "video" and a.get("poster"):
                 self._add(a["poster"], _typed(a["poster"], "image"))
-            if a.get("src"):
-                self._add(a["src"], _typed(a["src"], "video"))
-        elif tag == "source":
             if a.get("src"):
                 self._add(a["src"], _typed(a["src"], "video"))
         elif tag == "meta":
@@ -120,9 +117,7 @@ class _HtmlMediaExtractor(HTMLParser):
                 self._add(content, "video")
         elif tag == "a":
             href = a.get("href", "")
-            kind = _ext_type(href)
-            if kind:
-                self._add(href, kind)
+            self._add(href, _ext_type(href))
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "title":
@@ -134,16 +129,9 @@ class _HtmlMediaExtractor(HTMLParser):
 
     # --------------------------------------------------------------- helpers
     def _add_img(self, attrs: dict[str, str]) -> None:
-        srcset = attrs.get("srcset", "")
-        if srcset.strip():
-            candidates = _srcset_candidates(srcset)
-            if candidates:
-                best_url, _width = max(candidates, key=lambda c: c[1])
-                self._add(best_url, _typed(best_url, "image"), alt=attrs.get("alt"))
-                return  # srcset supersedes src
-        src = attrs.get("src", "")
-        if src:
-            self._add(src, _typed(src, "image"), alt=attrs.get("alt"))
+        candidates = _srcset_candidates(attrs.get("srcset", ""))  # srcset supersedes src
+        url, _ = max(candidates, key=lambda c: c[1], default=(attrs.get("src", ""), 0))
+        self._add(url, _typed(url, "image"), alt=attrs.get("alt"))
 
     def _add(self, raw_url: str, media_type: str | None, alt: str | None = None) -> None:
         if media_type is None:  # unstorable container: skip rather than guess
@@ -175,7 +163,6 @@ class DirectWebMediaProvider:
     states_licenses = False
     #: per-asset download budget handed to the fetcher's stream gate.
     max_asset_bytes: int = 512 * 1024 * 1024
-    _state: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def search(self, query: str, *, limit: int, media_types=None) -> list[MediaHit]:
         wanted = frozenset(media_types) if media_types else None

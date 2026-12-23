@@ -62,15 +62,12 @@ class MediaStagingStore:
         """
         chunks: Iterable[bytes]
         if isinstance(source, Path):
-            if ext is None:
-                ext = source.suffix.lstrip(".") or "bin"
+            ext = ext or source.suffix
             self._preflight(source.stat().st_size)
             chunks = _read_chunks(source)
         else:
-            if isinstance(source, (bytes, bytearray)):
-                source = [bytes(source)]
-            ext = (ext or "bin").lstrip(".")
-            chunks = source
+            chunks = [source] if isinstance(source, bytes) else source
+        ext = (ext or "bin").lstrip(".")
 
         job_dir = self.root / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
@@ -101,12 +98,13 @@ class MediaStagingStore:
         # a richer one written by an earlier acquisition.
         sidecar = job_dir / f"{dest.name}.meta.json"
         if meta is not None or not sidecar.exists():
-            sidecar.write_text(json.dumps(meta or {}, indent=2))
+            sidecar.write_text(json.dumps(meta or {}, indent=2), encoding="utf-8")
         return StagedClip(path=dest, sha256=sha, bytes=written)
 
     def write_meta(self, clip: StagedClip, meta: dict) -> None:
         """Replace the sidecar of a clip that is already staged."""
-        clip.path.with_name(f"{clip.path.name}.meta.json").write_text(json.dumps(meta, indent=2))
+        sidecar = clip.path.with_name(f"{clip.path.name}.meta.json")
+        sidecar.write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     def staged_by_media_id(self, job_id: str) -> dict[str, StagedClip]:
         """Assets already on disk, by the id their source gave them.

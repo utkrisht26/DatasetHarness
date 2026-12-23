@@ -58,18 +58,14 @@ def _targets_for(query: str, *, limit: int = 10, allow_ytsearch: bool = False) -
 
 def _progressive_mp4(formats: list[dict] | None) -> dict | None:
     """Highest-resolution progressive mp4 (audio+video), or None."""
-    best: dict | None = None
-    for fmt in formats or []:
-        if fmt.get("ext") != "mp4":
-            continue
-        if not fmt.get("acodec") or fmt.get("acodec") == "none":
-            continue
-        if not fmt.get("vcodec") or fmt.get("vcodec") == "none":
-            continue
-        height = fmt.get("height") or 0
-        if best is None or height > (best.get("height") or 0):
-            best = fmt
-    return best
+    progressive = [
+        f
+        for f in formats or []
+        if f.get("ext") == "mp4"
+        and (f.get("acodec") or "none") != "none"
+        and (f.get("vcodec") or "none") != "none"
+    ]
+    return max(progressive, key=lambda f: f.get("height") or 0, default=None)
 
 
 def _hit_from_info(info: dict) -> MediaHit:
