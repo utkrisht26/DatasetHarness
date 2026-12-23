@@ -308,6 +308,16 @@ def test_engine_b_resume_keeps_completed_seeds_with_generation_history(minimal_s
     assert not any("generated nothing" in n for n in second.notes)
 
 
+def test_an_unreadable_build_state_is_announced(minimal_spec_dict, tmp_path, caplog):
+    """Losing it silently would lift the token and cost ceilings of the job."""
+    spec = _spec(minimal_spec_dict, target_size={"records": 4})
+    _seed_corpus(spec, tmp_path)
+    (tmp_path / "engine_b_state.json").write_text('{"job_id": "cut sho')
+
+    assert _run_b(spec, tmp_path).n_records > 0
+    assert any("engine_b_state.json is unreadable" in r.getMessage() for r in caplog.records)
+
+
 def test_engine_b_persists_counters_through_total_generation_failure(minimal_spec_dict, tmp_path):
     """An all-seeds-failed build leaves evidence on disk — counters land in bstate and
     the summary names the exhaustion instead of exiting 'no_records' in silence."""

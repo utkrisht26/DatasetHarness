@@ -755,8 +755,14 @@ def _load_bstate(work: Path, job_id: str, resume: bool) -> _BState:
                 )
                 st.counters = defaultdict(int, data.get("counters", {}))
                 return st
-        except (json.JSONDecodeError, KeyError, OSError):
-            pass
+            logger.warning("%s holds state for another job; starting fresh", p)
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning(
+                "%s is unreadable (%s); starting fresh, so the seeds done and the tokens spent "
+                "by earlier builds no longer count",
+                p,
+                exc,
+            )
     return _BState(job_id=job_id)
 
 
