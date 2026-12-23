@@ -39,6 +39,9 @@ class JobState:
     metrics: RunMetrics = field(default_factory=RunMetrics)
     exit_reason: str | None = None
     notes: list[str] = field(default_factory=list)
+    # Sources the last pass left unread: their topic already had enough, or they could not
+    # be loaded. Not done, because a bigger dataset or a thin topic may still want them.
+    passed_over_source_ids: set[str] = field(default_factory=set)
 
     def mark_done(self, source_id: str) -> None:
         self.completed_source_ids.add(source_id)
@@ -56,6 +59,7 @@ class JobState:
             "metrics": self.metrics.to_dict(),
             "exit_reason": self.exit_reason,
             "notes": self.notes,
+            "passed_over_source_ids": sorted(self.passed_over_source_ids),
         }
 
     @classmethod
@@ -66,6 +70,7 @@ class JobState:
             metrics=RunMetrics.from_dict(data.get("metrics", {})),
             exit_reason=data.get("exit_reason"),
             notes=list(data.get("notes", [])),
+            passed_over_source_ids=set(data.get("passed_over_source_ids", [])),
         )
 
 

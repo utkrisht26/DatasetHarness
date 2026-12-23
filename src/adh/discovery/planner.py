@@ -45,6 +45,7 @@ from adh.llm.prompts import (
     render_more_queries_prompt,
     render_plan_prompt,
 )
+from adh.search import JsonCache
 from adh.settings import DISCOVERY_MODEL_ENV
 
 logger = logging.getLogger(__name__)
@@ -80,6 +81,9 @@ def _list(item: Any, *, most: int, least: int = 0) -> Any:
     return Annotated[list[item], _clip(most), Field(min_length=least, max_length=most)]
 
 
+_Subject = Annotated[str, _clip(40), Field(max_length=40)]
+
+
 class _TextAspect(BaseModel):
     topic: _text(80)
     keyword: _text(40)
@@ -109,6 +113,7 @@ class ModelPlanner:
     model_id: str
     usage: UsageTracker | None = None
     model: Any = None  # built from ``model_id`` on first use unless injected
+    cache: JsonCache | None = None  # replies kept on disk, so a restarted run pays once
     _lexical: HeuristicLLMProvider = field(default_factory=HeuristicLLMProvider, repr=False)
 
     # ------------------------------------------------------------------ planning
@@ -117,8 +122,11 @@ class ModelPlanner:
     ) -> list[AspectDraft]:
         media = is_media_modality(modality)
         item = _MediaAspect if media else _TextAspect
-        plan_type = create_model(
-            "ResearchPlan", aspects=(_list(item, least=1, most=max_aspects), ...)
+        topics = (_list(item, least=1, most=max_aspects), ...)
+        plan_type = (
+            create_model("ResearchPlan", aspects=topics)
+            if media
+            else create_model("ResearchPlan", subject=(_Subject, ...), aspects=topics)
         )
         prompt = render_plan_prompt(
             goal=goal,
@@ -131,10 +139,12 @@ class ModelPlanner:
             plan = self._ask(prompt, plan_type, max_tokens=_TOKENS_PER_ASPECT * max_aspects + 60)
         except BadReplyError as exc:
             raise PlanningError(f"{self.model_id} gave no usable research plan: {exc}") from exc
+        subject = "" if media else _tidy(plan.subject)
         drafts: dict[str, AspectDraft] = {}
         for aspect in plan.aspects:
-            topic = _tidy(aspect.topic)
-            queries = tuple(dict.fromkeys(q for q in map(_tidy, aspect.queries) if q))
+            topic = _with_subject(_tidy(aspect.topic), subject, sep=": ")
+            asked = (q for q in map(_tidy, aspect.queries) if q)
+            queries = tuple(dict.fromkeys(_with_subject(q, subject) for q in asked))
             if not topic or not queries:
                 continue
             drafts.setdefault(
@@ -144,6 +154,7 @@ class ModelPlanner:
                     rationale=f"planned by {self.model_id}",
                     keywords=topic_keywords(" ".join((topic, aspect.keyword or "", queries[0]))),
                     queries=queries,
+                    name=_tidy(aspect.keyword or ""),
                 ),
             )
         if not drafts:
@@ -243,8 +254,12 @@ class ModelPlanner:
         return self.model
 
     def _ask(self, prompt: str, reply_type: type[T], *, max_tokens: int) -> T:
+        """One structured call, answered from ``cache`` when it was asked before."""
         from langchain_core.messages import HumanMessage
 
+        question = (self.model_id, reply_type.model_json_schema(), prompt)
+        if self.cache and (known := self.cache.get(*question)) is not None:
+            return reply_type.model_validate(known)
         try:
             reply, spent = ask_structured(
                 self._chat_model(),
@@ -261,7 +276,24 @@ class ModelPlanner:
                 raise
             raise outage from exc
         logger.info("%s: %s token(s)", reply_type.__name__.strip("_"), spent.total_tokens)
+        if self.cache:
+            self.cache.put(reply.model_dump(), *question)
         return reply
+
+
+def _with_subject(text: str, subject: str, *, sep: str = " ") -> str:
+    """``text`` with the words of ``subject`` it lacks in front.
+
+    Small models plan "when to use declarative macros" for a job about Rust, which finds
+    pages about every other language.
+    """
+    present = {_stem(word) for word in text.lower().split()}
+    missing = [word for word in subject.split() if _stem(word.lower()) not in present]
+    return f"{' '.join(missing)}{sep}{text}" if missing and text else text
+
+
+def _stem(word: str) -> str:
+    return word.strip(".,;:?!\"'()").removesuffix("s")
 
 
 def _tidy(text: str) -> str:

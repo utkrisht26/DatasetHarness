@@ -16,9 +16,14 @@ router.
 from __future__ import annotations
 
 import abc
+import math
 import re
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlparse
+
+from .contracts import Outlink
 
 _TOKEN_RE = re.compile(r"[a-z0-9]+")
 
@@ -41,12 +46,65 @@ class UrlScorer(abc.ABC):
         """Higher == more relevant. ``0.0`` means "do not crawl"."""
         raise NotImplementedError
 
+    def score_page(self, links: Sequence[Outlink]) -> list[float]:
+        """Score all links of one page; override to compare them with each other."""
+        return [self.score(link.url, anchor=link.text) for link in links]
+
 
 class NullScorer(UrlScorer):
     """Scores everything 1.0 — plain breadth-first, no pruning (back-compat default)."""
 
     def score(self, url: str, *, anchor: str = "") -> float:
         return 1.0
+
+
+@dataclass
+class TopicLinkScorer(UrlScorer):
+    """Puts links that name the topic first, whatever the site.
+
+    A word counts by how few of the page's links use it: on a Rust site every link says
+    "rust", which tells them apart no better than nothing. Links on the same site that
+    match nothing stay in the queue at the very end, since an unhelpful label can lead to
+    the right page; off-site ones are advertisements and footers, and are dropped.
+    """
+
+    keywords: frozenset[str]
+    seed_host: str
+    off_host_factor: float = 0.5
+    last_resort: float = 0.02
+
+    @classmethod
+    def from_seed(cls, seed_url: str, keywords: Sequence[str] = ()) -> TopicLinkScorer:
+        return cls(
+            keywords=frozenset(_stem(t) for t in tokenize(" ".join(keywords))),
+            seed_host=_site(seed_url),
+        )
+
+    def score(self, url: str, *, anchor: str = "") -> float:
+        return self.score_page([Outlink(url, anchor)])[0]
+
+    def score_page(self, links: Sequence[Outlink]) -> list[float]:
+        found = [
+            self.keywords
+            & {_stem(t) for t in tokenize(f"{link.text} {urlparse(link.url).path.lower()}")}
+            for link in links
+        ]
+        spread = Counter(word for words in found for word in words)
+        weight = {w: math.log(1 + len(links) / n) for w, n in spread.items()}
+        best = sum(weight.values()) or 1.0
+        return [
+            self._place(link.url, sum(weight[w] for w in words) / best)
+            for link, words in zip(links, found, strict=True)
+        ]
+
+    def _place(self, url: str, match: float) -> float:
+        if _site(url) == self.seed_host:
+            return max(match, self.last_resort)
+        return self.off_host_factor * match
+
+
+def _site(url: str) -> str:
+    return (urlparse(url).hostname or "").lower().removeprefix("www.")
 
 
 @dataclass

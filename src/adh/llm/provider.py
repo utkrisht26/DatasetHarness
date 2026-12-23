@@ -43,6 +43,7 @@ class AspectDraft:
     keywords: tuple[str, ...]
     # Search queries planned together with the topic; empty means "ask queries()".
     queries: tuple[str, ...] = ()
+    name: str = ""  # one or two words that name the topic, for registries that match names
 
 
 @dataclass(frozen=True)

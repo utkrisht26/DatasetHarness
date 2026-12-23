@@ -25,7 +25,11 @@ Engine B.
 from __future__ import annotations
 
 import json
+import logging
+import shutil
+import sys
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -41,9 +45,11 @@ from adh.discovery import (
     AutoApprover,
     DiscoveryAgent,
     FetchPlan,
+    RankedSource,
     SourceDiscoveryAgent,
     apply_decision,
 )
+from adh.discovery.agent import RESEARCH_CACHE
 from adh.llm import UsageTracker
 from adh.provenance import build_lineage, write_lineage
 from adh.telemetry import TelemetryRecorder, bind_telemetry, current_telemetry
@@ -65,6 +71,8 @@ from .run_store import (
 )
 from .saturation import SaturationTracker
 from .state import JobState, atomic_write_text, load_state, save_state
+
+logger = logging.getLogger(__name__)
 
 # Frontier channels the saturation governor may cut short (1.4): web crawls and
 # media downloads both stream open-ended content for an aspect.
@@ -141,6 +149,8 @@ def plan_run(
     record = save_record(work, record)
 
     state = load_state(work, job_id) if resume else JobState(job_id=job_id)
+    if not resume:  # a fresh start asks the web and the model again
+        shutil.rmtree(work / RESEARCH_CACHE, ignore_errors=True)
 
     # ---- 1.0 discovery (LLM-backed when the agent's provider is; metered) ----
     telemetry = current_telemetry() or TelemetryRecorder(work, record.run_id, job_id=job_id)
@@ -395,6 +405,10 @@ def _acquire(
         state.reopen(s.source_id for s in approved.sources if s.channel is SourceChannel.MEDIA)
     pending_ids = [s.source_id for s in approved.sources if not state.is_done(s.source_id)]
     media = _MediaQuota.for_run(spec, approved, pending_ids, extra=media_extra, have=chunks)
+    text = _TextQuota.for_run(spec, approved, state, have=chunks)
+    state.passed_over_source_ids.clear()
+    unneeded = 0
+    failure: Exception | None = None
     for source in approved.sources:
         sid = source.source_id
         if state.is_done(sid):
@@ -427,6 +441,11 @@ def _acquire(
             notes.append(f"skip {sid}: no channel configured for {source.channel.value!r}")
             continue
 
+        if source.channel in _TEXT_CHANNELS and text.is_met(aspect_id):
+            state.passed_over_source_ids.add(sid)
+            unneeded += 1
+            continue
+
         # The channel reports acquired content to the governor as it fetches (and
         # flushes its own frontier mid-crawl once an aspect saturates).
         per_source = _fair_share(
@@ -434,18 +453,33 @@ def _acquire(
             remaining_sources,
             ceiling=media.next_share(chunks)
             if source.channel is SourceChannel.MEDIA
-            else max_items_per_source,
+            else min(max_items_per_source, text.next_share(source)),
         )
-        fetched = channel.fetch(
-            source,
-            replace(
-                fetch_ctx,
-                max_items_per_source=per_source,
-                acquired=frozenset(c.source_sha256 for c in chunks if c.source_sha256),
-            ),
-        )
+        unloaded = fetch_ctx.page_tally["failed"]
+        try:
+            fetched = channel.fetch(
+                source,
+                replace(
+                    fetch_ctx,
+                    max_items_per_source=per_source,
+                    acquired=frozenset(c.source_sha256 for c in chunks if c.source_sha256),
+                ),
+            )
+        except Exception as exc:
+            if source.channel not in _TEXT_CHANNELS:
+                raise
+            logger.warning("source %s failed: %s", sid, exc, exc_info=True)
+            notes.append(f"source {sid} failed: {exc}")
+            fetched, unloaded, failure = [], -1, exc
+        if not fetched and fetch_ctx.page_tally["failed"] > unloaded:
+            # One bad source among many. It stays open: a later run tries it again, which
+            # after a network outage is every one of them.
+            state.passed_over_source_ids.add(sid)
+            text.close(source)
+            continue
         chunks.extend(fetched)
-        metrics = metrics.add_pages(len(fetched))
+        text.add(source, fetched)
+        metrics = metrics.add_pages(_n_pages(source.channel, fetched))
         # Before marking the source done: a kill between the two repeats a source, the other
         # way round it would lose everything the source gave.
         _write_manifest(manifest_path, chunks, [])
@@ -466,6 +500,13 @@ def _acquire(
 
         save_state(work, state)
 
+    if failure is not None and not chunks:
+        raise failure  # not one bad source: nothing works
+    if unneeded:
+        notes.append(f"{unneeded} source(s) not needed: their topics already have enough material")
+    if fetch_ctx.page_tally:
+        notes.append(_page_yield(fetch_ctx.page_tally))
+
     # ---- 1.7 synthesis hand-offs ----
     handoffs = (
         handoffs_for(job_id, approved.synthesis_aspects) if decision.approve_synthesis else []
@@ -475,6 +516,8 @@ def _acquire(
     if exit_reason is None:
         if approved.is_empty:
             exit_reason = "no_sources"
+        elif fetch_ctx.page_tally["failed"] and not chunks and not handoffs:
+            exit_reason = "sources_unreachable"  # e.g. no network; a rerun tries them again
         else:
             exit_reason = "completed"
     state.exit_reason = exit_reason
@@ -536,6 +579,85 @@ def _fair_share(remaining_pages: int, remaining_sources: int, *, ceiling: int) -
         return 0
     share = -(-remaining_pages // max(remaining_sources, 1))  # ceil division
     return max(1, min(ceiling, share, remaining_pages))
+
+
+def _n_pages(channel: SourceChannel, chunks: list[CorpusChunk]) -> int:
+    """What ``max_pages_scraped`` counts: a web page is one page however many passages it gave."""
+    if channel is SourceChannel.WEB:
+        return len({c.source_url for c in chunks})
+    return len(chunks)
+
+
+def _page_yield(tally: Counter[str]) -> str:
+    """``web pages: 12 loaded, 9 kept (75%); 2 off topic, 1 failed``"""
+    loaded, kept = tally["loaded"], tally["kept"]
+    rest = ", ".join(f"{n} {why}" for why, n in tally.most_common() if why not in _PAGE_TOTALS)
+    share = f" ({kept / loaded:.0%})" if loaded else ""
+    return f"web pages: {loaded} loaded, {kept} kept{share}" + (f"; {rest}" if rest else "")
+
+
+_PAGE_TOTALS = frozenset({"loaded", "kept"})
+_TEXT_CHANNELS = frozenset({SourceChannel.WEB, SourceChannel.DATASETS})
+
+# Different passages to ground on per record wanted: as many as the build plans attempts
+# (see engine_b.SEED_OVERSAMPLE), so that no two attempts need to share one.
+PASSAGES_PER_RECORD = 3
+_PASSAGES_PER_PAGE = 3  # what one page is expected to give when deciding how many to load
+
+
+@dataclass
+class _TextQuota:
+    """How much text each topic still needs, sized by the dataset asked for.
+
+    A page that no record will be written from costs a download, and it dilutes the ones
+    picked as good: the build draws on everything acquired.
+    """
+
+    per_topic: int | None  # passages; None when the size asked for says nothing about it
+    have: Counter[str]
+    waiting: Counter[str]  # sources not read yet, by topic
+
+    @classmethod
+    def for_run(
+        cls, spec: JobSpec, plan: FetchPlan, state: JobState, *, have: list[CorpusChunk]
+    ) -> "_TextQuota":
+        sources = [s for s in plan.sources if s.channel in _TEXT_CHANNELS]
+        pending = [s for s in sources if not state.is_done(s.source_id)]
+        held = Counter(c.aspect_id for c in have)
+        if state.exit_reason == "completed":
+            # A further round. A topic that was given new sources came out thin in spite of
+            # what it has, so it is owed a full share again.
+            for source in pending:
+                if source.source_id not in state.passed_over_source_ids:
+                    held.pop(source.candidate.aspect_id, None)
+        records = spec.target_size.records
+        topics = {s.candidate.aspect_id for s in sources}
+        return cls(
+            per_topic=_ceil_div(records * PASSAGES_PER_RECORD, len(topics))
+            if records is not None and topics
+            else None,
+            have=held,
+            waiting=Counter(s.candidate.aspect_id for s in pending),
+        )
+
+    def is_met(self, aspect_id: str) -> bool:
+        return self.per_topic is not None and self.have[aspect_id] >= self.per_topic
+
+    def next_share(self, source: RankedSource) -> int:
+        """Items (pages or rows) to take from ``source``: its part of what is missing."""
+        if self.per_topic is None:
+            return sys.maxsize
+        aspect_id = source.candidate.aspect_id
+        missing = self.per_topic - self.have[aspect_id]
+        per_item = _PASSAGES_PER_PAGE if source.channel is SourceChannel.WEB else 1
+        return max(1, _ceil_div(missing, per_item * max(self.waiting[aspect_id], 1)))
+
+    def add(self, source: RankedSource, fetched: list[CorpusChunk]) -> None:
+        self.have[source.candidate.aspect_id] += len(fetched)
+        self.close(source)
+
+    def close(self, source: RankedSource) -> None:
+        self.waiting[source.candidate.aspect_id] -= 1
 
 
 # Assets fetched per record wanted. Captioning turns some away (off topic, blurred, a

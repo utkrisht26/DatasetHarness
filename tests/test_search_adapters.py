@@ -53,3 +53,16 @@ def test_hf_registry_missing_extra_raises(monkeypatch):
     reg = HfDatasetRegistry()
     with pytest.raises(HfHubUnavailableError):
         reg.search("anything")
+
+
+def test_hf_registry_reads_the_listing_and_leaves_out_gated_datasets():
+    open_one = _StubDataset("org/rust-qa", ["license:apache-2.0", "qa"], 5, None)
+    open_one.description = "\n\t\n\t\tQuestions\n\tabout Rust."
+    gated = _StubDataset("org/rust-gated", [], 9, None)
+    gated.gated = "manual"
+
+    hits = HfDatasetRegistry(api=_StubApi([gated, open_one])).search("rust")
+
+    assert [h.dataset_id for h in hits] == ["org/rust-qa"]
+    assert hits[0].license == "apache-2.0"
+    assert hits[0].description.startswith("Questions about Rust.")

@@ -7,6 +7,7 @@ are enforced by the orchestrator *around* the channel, not inside it.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,6 +74,8 @@ class FetchContext:
     # Content hashes the run already has. The MEDIA channel skips them, so asking the same
     # question again returns further results rather than the same ones.
     acquired: frozenset[str] = frozenset()
+    # WEB channel: what became of every page loaded, for the run's report.
+    page_tally: Counter[str] = field(default_factory=Counter)
 
 
 @runtime_checkable

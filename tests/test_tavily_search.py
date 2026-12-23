@@ -90,10 +90,8 @@ def test_default_key_comes_from_env(monkeypatch):
     assert provider.available and provider.api_key == "tvly-env"
 
 
-def test_live_ports_prefers_tavily_when_key_present(monkeypatch):
-    """_live_ports wires Tavily when a key exists; in-memory stub otherwise."""
-    from adh.service import app as service_app
-
+def test_live_ports_prefers_a_configured_search_engine(monkeypatch, real_live_ports):
+    """Tavily and the user's own SearXNG when configured; the keyless engines otherwise."""
     seen: dict[str, object] = {}
 
     class _StubProvider:
@@ -106,12 +104,17 @@ def test_live_ports_prefers_tavily_when_key_present(monkeypatch):
 
     monkeypatch.setattr("adh.search.tavily_provider.TavilySearchProvider", _StubProvider)
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
-    search, _ = service_app._live_ports()
-    assert type(search).__name__ == "InMemorySearchProvider"  # no key -> stub
+    search, _ = real_live_ports()
+    assert [e.name for e in search.engines] == ["Wikipedia", "Hacker News"]
 
     monkeypatch.setenv("TAVILY_API_KEY", "tvly-test")
-    search, _ = service_app._live_ports()
+    search, _ = real_live_ports()
     assert isinstance(search, _StubProvider) and seen["key"] == "tvly-test"
+
+    monkeypatch.setenv("ADH_SEARXNG_URL", "http://localhost:8080/")
+    search, _ = real_live_ports()
+    assert [type(e).__name__ for e in search.engines] == ["_StubProvider", "SearxngSearch"]
+    assert search.engines[1].base_url == "http://localhost:8080"
 
 
 # ------------------------------------------------------------------ tavily.py

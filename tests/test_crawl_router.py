@@ -153,7 +153,7 @@ class _RecordingFetcher:
     def __init__(self):
         self.requests: list[CrawlRequest] = []
 
-    def fetch_source(self, request, *, on_result=None):
+    def fetch_source(self, request, *, on_result=None, on_event=None):
         self.requests.append(request)
         return []
 
@@ -490,11 +490,14 @@ def test_thin_followed_pages_are_not_kept_but_their_links_are_followed():
         on_event=lambda kind, url, data: events.append((kind, url, data)),
     )
 
-    # the seed is kept however short (it was chosen deliberately); the thin tag page
-    # is not, but the article it links to is reached through it
-    assert sorted(p.url for p in pages) == ["https://docs.dj.com/", "https://docs.dj.com/views/"]
-    pruned = {url: data for kind, url, data in events if kind == "pruned"}
-    assert pruned["https://docs.dj.com/tags/"]["reason"] == "thin content"
+    # neither index is kept, the seed included (search results often point at one), but the
+    # article is reached through them
+    assert [p.url for p in pages] == ["https://docs.dj.com/views/"]
+    pruned = {url: data["reason"] for kind, url, data in events if kind == "pruned"}
+    assert pruned == {
+        "https://docs.dj.com/": "thin content",
+        "https://docs.dj.com/tags/": "thin content",
+    }
 
 
 def test_job_board_outlinks_are_pruned_as_junk_not_job_concepts():

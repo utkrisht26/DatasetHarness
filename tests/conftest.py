@@ -46,15 +46,28 @@ def _no_developer_configuration(monkeypatch, _isolate_process_environ):
 
     monkeypatch.setattr(dotenv, "load_dotenv", lambda *a, **k: False)
     for name in list(os.environ):
-        if name.startswith(_DEVELOPER_ENV_PREFIXES) or name in _DEVELOPER_ENV_NAMES:
+        if (
+            name.startswith(_DEVELOPER_ENV_PREFIXES)
+            or name in _DEVELOPER_ENV_NAMES
+            # An outbound proxy changes who resolves names and which peer we connect to.
+            or name.lower().endswith("_proxy")
+        ):
             monkeypatch.delenv(name)
-    # The live registry queries the HF Hub even without a key; discovery under test
+    # The live ports query the web and the HF Hub even without a key; discovery under test
     # runs on the deterministic in-memory ports instead.
+    real_live_ports = adh.runtime.live_ports
     monkeypatch.setattr(
         adh.runtime,
         "live_ports",
         lambda: (InMemorySearchProvider(), InMemoryDatasetRegistry()),
     )
+    return real_live_ports
+
+
+@pytest.fixture
+def real_live_ports(_no_developer_configuration):
+    """The function the guard above replaces, for the tests that are about it."""
+    return _no_developer_configuration
 
 
 _DEVELOPER_ENV_PREFIXES = ("ADH_",)
@@ -69,6 +82,22 @@ _DEVELOPER_ENV_NAMES = frozenset(
         "HF_TOKEN",
     }
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_network_lookups(monkeypatch):
+    """Every name resolves to a public address and every robots.txt is open.
+
+    The crawler looks both up before it hands a URL to the (fake) browser, so without
+    this its tests pass or fail with the machine's DNS. Tests about the lookups
+    themselves inject their own resolver or rules.
+    """
+
+    async def resolve(_host: str) -> list[str]:
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("adh.channels.web.internal.service._default_host_resolver", resolve)
+    monkeypatch.setattr("adh.net.httpfetch._fetch_robots_text", lambda _netloc: "User-agent: *")
 
 
 @pytest.fixture(autouse=True)

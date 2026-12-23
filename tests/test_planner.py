@@ -75,7 +75,9 @@ def _pages(n: int) -> InMemorySearchProvider:
 
 # ------------------------------------------------------------------- planning
 def test_one_call_plans_topics_with_their_queries():
-    planner = _planner({"aspects": [_aspect("macro hygiene"), _aspect("async traits")]})
+    planner = _planner(
+        {"subject": "", "aspects": [_aspect("macro hygiene"), _aspect("async traits")]}
+    )
 
     drafts = planner.decompose(GOAL, max_aspects=2)
 
@@ -87,6 +89,32 @@ def test_one_call_plans_topics_with_their_queries():
     assert {"macro", "hygiene", "macros"} <= set(drafts[0].keywords)
     assert planner.usage.calls == 1
     assert GOAL in planner.model.prompts[0]
+
+
+def test_every_query_names_the_subject_of_the_job():
+    # A live plan for a Rust job searched "how to write declarative async" and "when should I
+    # use declarative macros?", which found articles about writing.
+    planner = _planner(
+        {
+            "subject": "Rust macros",
+            "aspects": [
+                {
+                    "topic": "declarative async macro",
+                    "keyword": "macro_rules",
+                    "query": "how to write declarative async",
+                    "question": "When should I use Rust's macros?",
+                }
+            ],
+        }
+    )
+    draft = planner.decompose(GOAL)[0]
+
+    assert draft.topic == "Rust: declarative async macro"
+    assert draft.queries == (
+        "Rust macros how to write declarative async",
+        "Rust When should I use Rust's macros?",
+    )
+    assert "beekeeping" in planner.model.prompts[0]
 
 
 def test_media_job_plans_things_a_camera_can_show():
@@ -102,14 +130,16 @@ def test_media_job_plans_things_a_camera_can_show():
 
 
 def test_over_long_plan_is_clipped_instead_of_rejected():
-    planner = _planner({"aspects": [_aspect(f"topic {i}") for i in range(9)]})
+    planner = _planner({"subject": "", "aspects": [_aspect(f"topic {i}") for i in range(9)]})
 
     assert len(planner.decompose(GOAL, max_aspects=3)) == 3
     assert planner.usage.calls == 1
 
 
 def test_repeated_topics_are_planned_once():
-    planner = _planner({"aspects": [_aspect("Macro hygiene"), _aspect("macro hygiene.")]})
+    planner = _planner(
+        {"subject": "", "aspects": [_aspect("Macro hygiene"), _aspect("macro hygiene.")]}
+    )
 
     assert len(planner.decompose(GOAL, max_aspects=4)) == 1
 
@@ -168,7 +198,10 @@ def test_unjudged_batch_falls_back_to_word_overlap_and_says_so():
 # ------------------------------------------------------------------- the whole job
 def test_discovery_with_a_model_takes_a_handful_of_calls(minimal_spec_dict, tmp_path):
     planner = _planner(
-        {"aspects": [_aspect("macro hygiene"), _aspect("macro parsing"), _aspect("macro spans")]},
+        {
+            "subject": "",
+            "aspects": [_aspect("macro hygiene"), _aspect("macro parsing"), _aspect("macro spans")],
+        },
         {"good": [1, 2], "maybe": []},
         *[{"good": [1], "maybe": []}] * 4,
     )
@@ -183,7 +216,7 @@ def test_discovery_with_a_model_takes_a_handful_of_calls(minimal_spec_dict, tmp_
 
 
 def test_small_jobs_plan_fewer_topics(minimal_spec_dict, tmp_path):
-    planner = _planner({"aspects": [_aspect("macro hygiene")]})
+    planner = _planner({"subject": "", "aspects": [_aspect("macro hygiene")]})
     agent = SourceDiscoveryAgent(llm=planner, config=DiscoveryConfig(records_per_aspect=5))
 
     agent.discover(_spec(minimal_spec_dict, target_size={"records": 8}), tmp_path)
@@ -194,7 +227,7 @@ def test_small_jobs_plan_fewer_topics(minimal_spec_dict, tmp_path):
 def test_rediscovery_searches_with_new_queries_and_remembers_them(minimal_spec_dict, tmp_path):
     spec = _spec(minimal_spec_dict, discovery={"channels": ["web"]})
     planner = _planner(
-        {"aspects": [_aspect("macro hygiene")]},
+        {"subject": "", "aspects": [_aspect("macro hygiene")]},
         {"queries": ["procedural spans"]},
         {"good": [1], "maybe": []},
     )

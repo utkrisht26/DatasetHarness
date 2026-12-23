@@ -18,6 +18,9 @@ PLAN_TEXT = (
     "Split the goal into {n} topics that together cover it and do not overlap. A topic is a "
     "specific subject that whole pages are written about, in 2 to 8 words. The purpose of the "
     'dataset, its record format, and words like "dataset" or "Q/A" are not topics.\n'
+    'First give the subject: the 1 to 3 words that all of it is about, like "beekeeping" or '
+    '"Postgres indexes". Repeat it in every query and question: a search engine does not know '
+    "the goal.\n"
     "For each topic give:\n"
     "- keyword: the 1 or 2 words that name it, as in the name of a library or a book.\n"
     "- query: a web search for a page that explains it, 3 to 7 words, naming the exact "
@@ -44,7 +47,10 @@ PLAN_MORE_QUERIES = (
     'These searches about "{topic}" did not find enough:\n{tried}\n\n'
     "Give {n} new searches about the same topic that use different words. {style}"
 )
-PLAN_QUERY_STYLE_TEXT = "Each is 2 to 7 words and names an exact concept, tool or term."
+PLAN_QUERY_STYLE_TEXT = (
+    "Each is 2 to 7 words, names an exact concept, tool or term, and repeats what the topic "
+    "is about, because a search engine does not know."
+)
 PLAN_QUERY_STYLE_MEDIA = "Each is 1 to 3 plain words that name something a camera can show."
 
 # Planner, choosing what to read. Placeholders: {goal}, {topics}, {candidates}.

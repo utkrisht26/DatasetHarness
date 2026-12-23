@@ -23,6 +23,9 @@ class Aspect:
     keywords: tuple[str, ...]
     # Every query searched for this aspect so far, so re-discovery asks something new.
     queries: tuple[str, ...] = ()
+    # The one or two words that name the topic. Dataset registries match names, not
+    # sentences, so this is what they are asked for; empty means "use the queries".
+    name: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -31,6 +34,7 @@ class Aspect:
             "rationale": self.rationale,
             "keywords": list(self.keywords),
             "queries": list(self.queries),
+            "name": self.name,
         }
 
     @classmethod
@@ -41,6 +45,7 @@ class Aspect:
             rationale=data.get("rationale", ""),
             keywords=tuple(data.get("keywords", [])),
             queries=tuple(data.get("queries", [])),
+            name=data.get("name", ""),
         )
 
 

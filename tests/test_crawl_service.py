@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import socket
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 
 from adh.channels.web.internal.contracts import CrawlRequest
 from adh.channels.web.internal.service import CrawlService, ServiceConfig, _is_blocked_ip
+from adh.net import PoliteFetcher, SSRFPolicy
 
 
 class _FakeMarkdown:
@@ -275,17 +278,48 @@ def test_literal_ip_urls_skip_the_resolver():
 
 
 def test_unresolvable_hostname_fails_without_dialing():
-    import socket as _socket
-
-    async def dead_resolver(host):
-        raise _socket.gaierror(-2, "Name or service not known")
-
     fake = FakeCrawler()
-    svc = _resolved_service(lambda: fake, dead_resolver)
+    svc = _resolved_service(lambda: fake, _no_dns)
     try:
         r = svc.crawl(_req("http://gone.example.com/x"))
         assert r.error and "resolve" in r.error
         assert fake.calls == 0
+    finally:
+        svc.close()
+
+
+async def _no_dns(_host: str) -> list[str]:
+    raise socket.gaierror(-2, "Name or service not known")
+
+
+def test_unresolvable_hostname_is_left_to_a_configured_proxy(monkeypatch):
+    # A network whose DNS only knows internal names: the proxy resolves public ones.
+    # Refusing them here failed every page of every crawl.
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    svc = _resolved_service(FakeCrawler, _no_dns)
+    try:
+        assert svc.crawl(_req()).error is None
+    finally:
+        svc.close()
+
+
+@pytest.mark.parametrize("host", ["metadata.google.internal", "wiki", "printer.local"])
+def test_an_internal_name_is_never_left_to_the_proxy(monkeypatch, host):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    fake = FakeCrawler()
+    svc = _resolved_service(lambda: fake, _no_dns)
+    try:
+        assert "resolve" in svc.crawl(_req(f"https://{host}/x")).error
+        assert fake.calls == 0
+    finally:
+        svc.close()
+
+
+def test_a_private_answer_is_blocked_behind_a_proxy_too(monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    svc = _resolved_service(FakeCrawler, _StaticResolver({"example.com": ["10.0.0.5"]}))
+    try:
+        assert "private/internal" in svc.crawl(_req()).error
     finally:
         svc.close()
 
@@ -301,6 +335,109 @@ def test_block_private_off_disables_resolution_guard():
         assert resolver.queries == []
     finally:
         svc.close()
+
+
+# ------------------------------------------------------------------- plain HTTP first
+def _robots(text: str) -> PoliteFetcher:
+    return PoliteFetcher(robots_loader=lambda _netloc: text, min_interval_s=0.0)
+
+
+def test_the_browser_asks_robots_txt_first():
+    # Crawl4AI's own check cannot see robots.txt through a proxy and then allows all.
+    fake = FakeCrawler()
+    svc = CrawlService(
+        crawler_factory=lambda: fake,
+        run_config_factory=_no_run_config,
+        fetcher=_robots("User-agent: *\nDisallow: /private"),
+    )
+    try:
+        assert "robots.txt" in svc.crawl(_req("https://example.com/private/x")).error
+        assert fake.calls == 0
+        opted_out = _req("https://example.com/private/x", respect_robots_txt=False)
+        assert svc.crawl(opted_out).error is None
+        assert svc.crawl(_req("https://example.com/open")).error is None
+    finally:
+        svc.close()
+
+
+class _PlainCrawler(FakeCrawler):
+    """Plain HTTP: ``shells`` are the pages that hold no text until scripts run."""
+
+    def __init__(self, shells=()):
+        super().__init__()
+        self.shells = shells
+
+    async def arun(self, url: str, config=None):
+        result = await super().arun(url, config)
+        result.needs_javascript = url in self.shells
+        return result
+
+
+def test_http_first_starts_the_browser_only_for_pages_drawn_by_scripts():
+    browser, plain = FakeCrawler(), _PlainCrawler(shells=("https://example.com/app",))
+    svc = CrawlService(
+        ServiceConfig(http_first=True),
+        crawler_factory=lambda: browser,
+        http_crawler_factory=lambda: plain,
+        run_config_factory=_no_run_config,
+    )
+    try:
+        assert svc.crawl(_req("https://example.com/doc")).fetched_via == "http"
+        assert browser.started == 0  # nothing to pay for yet
+        assert svc.crawl(_req("https://example.com/app")).fetched_via == "browser"
+        assert (browser.calls, plain.calls) == (1, 2)
+    finally:
+        svc.close()
+
+
+HTML = """<html><head><title>Hygiene</title><script>track()</script></head><body>
+<nav><a href="/">Home</a></nav><article><h1>Macro hygiene</h1><p>{text}</p>
+<p>See <a href="next">the next chapter</a>.</p></article></body></html>"""
+
+
+def _plain_crawl(url: str, html: str, browser: FakeCrawler | None = None):
+    """Load ``url`` through the real plain-HTTP crawler over a canned response."""
+    pytest.importorskip("crawl4ai")
+
+    class _Client:
+        def get(self, _url, headers=None):
+            return SimpleNamespace(
+                status_code=200,
+                headers={"content-type": "text/html"},
+                iter_bytes=lambda chunk_size: iter([html.encode()]),
+            )
+
+    fetcher = PoliteFetcher(
+        client_factory=_Client,
+        policy=SSRFPolicy(resolver=lambda _host: ["93.184.216.34"]),
+        min_interval_s=0.0,
+    )
+    svc = CrawlService(
+        ServiceConfig(http_first=True),
+        crawler_factory=lambda: browser or FakeCrawler(),
+        fetcher=fetcher,
+    )
+    try:
+        return svc.crawl(_req(url))
+    finally:
+        svc.close()
+
+
+def test_plain_http_extracts_text_and_resolves_links():
+    page = _plain_crawl(
+        "https://example.com/book/hygiene",
+        HTML.format(text="Identifiers have syntax contexts. " * 20),
+    )
+    assert page.error is None and page.fetched_via == "http"
+    assert "Identifiers have syntax contexts" in page.markdown
+    assert "https://example.com/book/next" in [link.url for link in page.links]
+
+
+def test_a_script_drawn_page_is_handed_to_the_browser():
+    shell = "<html><body><div id=root></div><script src=/app.js></script></body></html>"
+    browser = FakeCrawler()
+    page = _plain_crawl("https://example.com/", shell, browser=browser)
+    assert page.fetched_via == "browser" and browser.calls == 1
 
 
 # --------------------------------------------------------------- blocked-IP predicate

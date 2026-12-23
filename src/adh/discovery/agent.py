@@ -6,8 +6,11 @@ as a research loop over the search and registry ports:
     1. Decompose the goal into aspects.
     2. Generate and persist the complete, channel-scoped search plan.
     3. Route each aspect and execute the planned queries: datasets > web > synthesis.
+       Searches run side by side; what is repeated, junk, or under a licence the job does
+       not allow is dropped before anyone judges it; a topic with enough good sources is
+       not searched again.
     4. Evaluate each candidate against the spec (shape / quality / license / freshness / yield).
-    5. Rank + dedupe -> a FetchPlan.
+    5. Rank + dedupe -> a FetchPlan, with the yield of every search in its notes.
 
 Modes: ``auto`` (goal only), ``seeded`` (expand from hints), ``fixed`` (exact sources).
 The approval gate and coverage-gap re-discovery live in sibling modules.
@@ -18,8 +21,10 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from itertools import chain, count, zip_longest
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 from urllib.parse import urlparse
@@ -41,10 +46,16 @@ from adh.llm import (
     LLMProvider,
 )
 from adh.search import (
+    DatasetHit,
     DatasetRegistry,
     InMemoryDatasetRegistry,
     InMemorySearchProvider,
+    JsonCache,
     SearchProvider,
+    WebSearch,
+    search_for_job,
+    site_license,
+    url_key,
 )
 from adh.telemetry import current_telemetry
 
@@ -55,6 +66,12 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+# Search answers and planner replies of a run, inside its work dir.
+RESEARCH_CACHE = Path("research") / "cache"
+_SEARCHES_AT_ONCE = 4
+_GOOD_SHAPE = 0.7  # a source this well matched counts towards "enough"
+_MIN_CARD_CHARS = 80  # a dataset listing shorter than this does not describe the dataset
 
 
 @runtime_checkable
@@ -83,6 +100,9 @@ class DiscoveryConfig:
     records_per_aspect: int | None = None
     queries_per_aspect: int = 4
     max_candidates_per_aspect: int = 8
+    # Ask a topic's queries one at a time and stop at this many good sources. Only for a
+    # provider whose verdicts can be trusted that far; None asks every query first.
+    enough_sources: int | None = None
     max_media_hits_per_query: int = 20  # one page of the smallest media API
     dataset_shape_threshold: float = 0.35  # reuse a dataset only if it plausibly matches
     web_shape_threshold: float = 0.15  # crawl when no dataset, lower bar
@@ -104,13 +124,80 @@ class _Unjudged:
     sample: str
 
 
+@runtime_checkable
+class _KeepsReplies(Protocol):
+    """A provider that can keep its model's replies on disk."""
+
+    cache: JsonCache | None
+
+
+@dataclass
+class _WebStage:
+    """One pass of web searching: what was seen so far, and what came of it."""
+
+    search: WebSearch
+    exclude: set[str]
+    seen: set[str] = field(default_factory=set)
+    asked: int = 0
+    judged: int = 0
+    skipped: Counter[str] = field(default_factory=Counter)
+
+    def __post_init__(self) -> None:
+        self.exclude = {url_key(url) for url in self.exclude}
+
+    def report(self, *, worth_reading: int) -> list[str]:
+        """The yield in plain words, and any engine that did not answer."""
+        notes = [f"{name} search failed: {why}" for name, why in self.search.problems.items()]
+        if not self.search.engines:
+            return [
+                "no web search engine fits this job's language and licences; set "
+                "TAVILY_API_KEY, or ADH_SEARXNG_URL for your own SearXNG"
+            ]
+        found = self.judged + sum(self.skipped.values())
+        skipped = ", ".join(f"{n} {why}" for why, n in self.skipped.most_common())
+        return [
+            *notes,
+            f"web search: {self.asked} queries found {found} pages; "
+            + (f"skipped {skipped}; " if skipped else "")
+            + f"judged {self.judged}, {worth_reading} worth reading",
+        ]
+
+
+def _dataset_queries(aspect: Aspect) -> tuple[str, ...]:
+    return (aspect.name,) if aspect.name else aspect.queries
+
+
+def _n_good(sources: list[RankedSource]) -> int:
+    return sum(s.evaluation.shape_match >= _GOOD_SHAPE for s in sources)
+
+
+def _is_ruled_out(license_: str, spec: JobSpec) -> bool:
+    """A licence that is known, and that the job does not allow. Unknown is not "no"."""
+    return normalize_license(license_) != "unknown" and not license_ok(license_, spec)
+
+
 def _draft(aspect: Aspect) -> AspectDraft:
     """The provider's view of a planned aspect."""
     return AspectDraft(aspect.topic, aspect.rationale, aspect.keywords)
 
 
-def _aspect_queries(aspects: list[Aspect]) -> Iterator[tuple[Aspect, str]]:
-    return ((aspect, query) for aspect in aspects for query in aspect.queries)
+Ask = tuple[Aspect, str]  # one query, asked for one topic
+
+
+def _ask_all(
+    search: Callable[[str], list], asks: Sequence[Ask]
+) -> list[tuple[Aspect, str, object]]:
+    """``(topic, query, hit)`` for every hit: each query's best first, topics together.
+
+    A query two topics share is searched once.
+    """
+    queries = list(dict.fromkeys(query for _, query in asks))
+    with ThreadPoolExecutor(_SEARCHES_AT_ONCE) as pool:
+        answers = dict(zip(queries, pool.map(search, queries), strict=True))
+    by_rank = zip_longest(*([(a, q, hit) for hit in answers[q]] for a, q in asks))
+    hits = [found for found in chain.from_iterable(by_rank) if found is not None]
+    order = {aspect.aspect_id: n for n, (aspect, _) in reversed(list(enumerate(asks)))}
+    return sorted(hits, key=lambda found: order[found[0].aspect_id])
 
 
 @dataclass
@@ -130,6 +217,7 @@ class SourceDiscoveryAgent:
     # a text-about-media crawl.
     media_provider: MediaProvider | None = None
     config: DiscoveryConfig = field(default_factory=DiscoveryConfig)
+    _cache: JsonCache | None = field(default=None, init=False, repr=False)
 
     # ------------------------------------------------------------------ public
     def discover(self, spec: JobSpec, work_dir: Path) -> FetchPlan:
@@ -140,6 +228,9 @@ class SourceDiscoveryAgent:
         if spec.discovery.mode == DiscoveryMode.FIXED:
             return self._fixed_plan(spec, job_id, notes)
 
+        self._cache = JsonCache(Path(work_dir) / RESEARCH_CACHE)
+        if isinstance(self.llm, _KeepsReplies) and self.llm.cache is None:
+            self.llm.cache = self._cache
         aspects = self._aspects(spec)
         self._persist_search_plan(spec, work_dir, aspects)
         found, synthesis_aspects = self._research(aspects, spec, notes)
@@ -203,6 +294,7 @@ class SourceDiscoveryAgent:
                 queries=tuple(
                     dict.fromkeys(q.strip() for q in self._queries(d, spec) if q.strip())
                 ),
+                name=d.name,
             )
             for i, d in enumerate(drafts)
         ]
@@ -244,8 +336,11 @@ class SourceDiscoveryAgent:
             SourceChannel.MEDIA,
         }
         all_queries = list(dict.fromkeys(query for aspect in aspects for query in aspect.queries))
+        names = list(dict.fromkeys(chain.from_iterable(_dataset_queries(a) for a in aspects)))
         queries = {
-            channel.value: all_queries if channel in searchable else []
+            channel.value: (names if channel is SourceChannel.DATASETS else all_queries)
+            if channel in searchable
+            else []
             for channel in (SourceChannel.DATASETS, SourceChannel.WEB, SourceChannel.MEDIA)
         }
         payload = {
@@ -303,26 +398,26 @@ class SourceDiscoveryAgent:
 
         found: list[RankedSource] = []
         open_aspects = list(aspects)
-        stages = (
-            (SourceChannel.DATASETS, self._dataset_hits, self.config.dataset_shape_threshold),
-            (SourceChannel.WEB, self._web_hits, self.config.web_shape_threshold),
-        )
-        for channel, search, threshold in stages:
-            if channel not in channels or not open_aspects:
-                continue
-            judged = self._judge(search(open_aspects, spec, exclude, notes), open_aspects, spec)
-            still_open = []
-            for aspect in open_aspects:
-                passing = [
-                    s
-                    for s in judged
-                    if s.candidate.aspect_id == aspect.aspect_id
-                    and s.evaluation.shape_match >= threshold
-                ]
-                found.extend(self._rank_and_limit(passing))
-                if not passing:
-                    still_open.append(aspect)
-            open_aspects = still_open
+        if SourceChannel.DATASETS in channels:
+            sources, open_aspects = self._stage(
+                open_aspects,
+                spec,
+                queries=_dataset_queries,
+                find=lambda asks: self._dataset_hits(asks, spec, exclude, notes),
+                threshold=self.config.dataset_shape_threshold,
+            )
+            found.extend(sources)
+        if SourceChannel.WEB in channels and open_aspects:
+            web = _WebStage(search_for_job(self.search, spec, cache=self._cache), exclude)
+            sources, open_aspects = self._stage(
+                open_aspects,
+                spec,
+                queries=lambda aspect: aspect.queries,
+                find=lambda asks: self._web_hits(asks, spec, web, notes),
+                threshold=self.config.web_shape_threshold,
+            )
+            found.extend(sources)
+            notes.extend(web.report(worth_reading=len(sources)))
 
         synthesis: list[Aspect] = []
         for aspect in open_aspects:
@@ -356,57 +451,133 @@ class SourceDiscoveryAgent:
                 )
         return found
 
+    def _stage(
+        self,
+        aspects: list[Aspect],
+        spec: JobSpec,
+        *,
+        queries: Callable[[Aspect], tuple[str, ...]],
+        find: Callable[[list[Ask]], list[_Unjudged]],
+        threshold: float,
+    ) -> tuple[list[RankedSource], list[Aspect]]:
+        """Search and judge until every topic has enough sources or no queries are left.
+
+        Returns the sources and the topics that got none.
+        """
+        passing: dict[str, list[RankedSource]] = {a.aspect_id: [] for a in aspects}
+        for asks in self._rounds(aspects, queries, passing):
+            for source in self._judge(find(asks), aspects, spec):
+                if source.evaluation.shape_match >= threshold:
+                    passing[source.candidate.aspect_id].append(source)
+        return (
+            [s for a in aspects for s in self._rank_and_limit(passing[a.aspect_id])],
+            [a for a in aspects if not passing[a.aspect_id]],
+        )
+
+    def _rounds(
+        self,
+        aspects: list[Aspect],
+        queries: Callable[[Aspect], tuple[str, ...]],
+        passing: dict[str, list[RankedSource]],
+    ) -> Iterator[list[Ask]]:
+        """What to search next. ``passing`` fills up between rounds."""
+        enough = self.config.enough_sources
+        if enough is None:
+            yield [(aspect, query) for aspect in aspects for query in queries(aspect)]
+            return
+        for turn in count():
+            if all(turn >= len(queries(aspect)) for aspect in aspects):
+                return
+            yield [
+                (aspect, queries(aspect)[turn])
+                for aspect in aspects
+                if turn < len(queries(aspect)) and _n_good(passing[aspect.aspect_id]) < enough
+            ]
+
     def _dataset_hits(
-        self, aspects: list[Aspect], spec: JobSpec, exclude: set[str], notes: list[str]
+        self, asks: list[Ask], spec: JobSpec, exclude: set[str], notes: list[str]
     ) -> list[_Unjudged]:
-        out: list[_Unjudged] = []
-        for aspect, query in _aspect_queries(aspects):
-            for hit in self.registry.search(query, limit=self.config.max_candidates_per_aspect):
-                if hit.locator in exclude:
-                    continue
-                cand = CandidateSource(
-                    source_id=f"{aspect.aspect_id}:ds:{hit.dataset_id}",
-                    channel=SourceChannel.DATASETS,
-                    locator=hit.locator,
-                    title=hit.title,
-                    aspect_id=aspect.aspect_id,
-                    snippet=hit.description,
-                    license=hit.license,
-                    published=hit.last_modified,
-                    discovered_via=query,
-                )
-                sample = self.registry.sample(hit.dataset_id) or hit.description
-                out.append(_Unjudged(cand, sample))
-        return out
+        def search(query: str) -> list[DatasetHit]:
+            try:
+                return self.registry.search(query, limit=self.config.max_candidates_per_aspect)
+            except Exception as exc:  # noqa: BLE001 - the web can still answer
+                logger.warning("dataset search failed for %r: %s", query, exc)
+                notes.append(f"dataset search failed for {query!r}: {exc}")
+                return []
+
+        out: dict[tuple[str, str], _Unjudged] = {}
+        for aspect, query, hit in _ask_all(search, asks):
+            if hit.locator in exclude or (aspect.aspect_id, hit.locator) in out:
+                continue
+            if hit.license and _is_ruled_out(hit.license, spec):
+                note = f"skip {hit.locator}: the job refuses {normalize_license(hit.license)}"
+                if note not in notes:
+                    notes.append(note)
+                continue
+            cand = CandidateSource(
+                source_id=f"{aspect.aspect_id}:ds:{hit.dataset_id}",
+                channel=SourceChannel.DATASETS,
+                locator=hit.locator,
+                title=hit.title,
+                aspect_id=aspect.aspect_id,
+                snippet=hit.description,
+                license=hit.license,
+                published=hit.last_modified,
+                discovered_via=query,
+            )
+            text = hit.description
+            if len(text) < _MIN_CARD_CHARS:  # reading the card takes a download per dataset
+                text = self.registry.sample(hit.dataset_id) or text
+            out[aspect.aspect_id, hit.locator] = _Unjudged(cand, text)
+        return list(out.values())
 
     def _web_hits(
-        self, aspects: list[Aspect], spec: JobSpec, exclude: set[str], notes: list[str]
+        self, asks: list[Ask], spec: JobSpec, web: _WebStage, notes: list[str]
     ) -> list[_Unjudged]:
+        """Search results still worth judging: new, allowed, and not junk."""
         out: list[_Unjudged] = []
-        for aspect, query in _aspect_queries(aspects):
-            for hit in self.search.search(query, limit=self.config.max_candidates_per_aspect):
-                if hit.url in exclude or not self._domain_allowed(hit.url, spec):
-                    continue
-                junk = is_junk_source(
-                    hit.url, title=hit.title, snippet=hit.snippet, spec=spec, aspect=aspect
-                )
-                if junk:
-                    note = f"skip {hit.url}: junk source ({junk.reason})"
-                    if note not in notes:  # the same hit recurs across an aspect's queries
-                        notes.append(note)
-                    continue
-                cand = CandidateSource(
-                    source_id=f"{aspect.aspect_id}:web:{hit.url}",
-                    channel=SourceChannel.WEB,
-                    locator=hit.url,
-                    title=hit.title,
-                    aspect_id=aspect.aspect_id,
-                    snippet=hit.snippet,
-                    license=hit.license_hint,
-                    published=hit.published,
-                    discovered_via=query,
-                )
-                out.append(_Unjudged(cand, hit.snippet))
+        web.asked += len({query for _, query in asks})
+        found = _ask_all(
+            lambda q: web.search.search(q, limit=self.config.max_candidates_per_aspect), asks
+        )
+        for aspect, query, hit in found:
+            page = url_key(hit.url)
+            # With enough_sources set a page belongs to the first topic that finds it, so
+            # that the next topic goes on looking for one of its own.
+            key = page if self.config.enough_sources is not None else f"{aspect.aspect_id} {page}"
+            if key in web.seen or page in web.exclude:
+                web.skipped["repeats"] += 1
+                continue
+            web.seen.add(key)
+            if not self._domain_allowed(hit.url, spec):
+                web.skipped["on excluded domains"] += 1
+                continue
+            junk = is_junk_source(
+                hit.url, title=hit.title, snippet=hit.snippet, spec=spec, aspect=aspect
+            )
+            if junk:
+                web.skipped["junk"] += 1
+                note = f"skip {hit.url}: junk source ({junk.reason})"
+                if note not in notes:
+                    notes.append(note)
+                continue
+            license_ = hit.license_hint or site_license(hit.url)
+            if license_ and _is_ruled_out(license_, spec):
+                web.skipped[f"under {normalize_license(license_)}, which the job refuses"] += 1
+                continue
+            cand = CandidateSource(
+                source_id=f"{aspect.aspect_id}:web:{hit.url}",
+                channel=SourceChannel.WEB,
+                locator=hit.url,
+                title=hit.title,
+                aspect_id=aspect.aspect_id,
+                snippet=hit.snippet,
+                license=license_,
+                published=hit.published,
+                discovered_via=query,
+            )
+            out.append(_Unjudged(cand, hit.snippet))
+        web.judged += len(out)
         return out
 
     def _media_for(

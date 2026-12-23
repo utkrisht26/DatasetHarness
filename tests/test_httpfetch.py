@@ -8,16 +8,20 @@ runtime; only the seams differ.
 from __future__ import annotations
 
 import logging
+import socket
 from types import SimpleNamespace
 
 import pytest
 
 from adh.net.httpfetch import (
     OversizedAssetError,
+    PageSkipped,
     PoliteFetcher,
     SSRFPolicy,
-    UrlBlocked,
     UnsupportedContentType,
+    UrlBlocked,
+    decode_html,
+    retry_after_seconds,
 )
 
 
@@ -353,3 +357,185 @@ def test_stream_respects_robots_disallow():
         list(fetcher.stream("https://cdn.example/nope/asset.mp4", max_bytes=100))
 
     assert client.calls == []
+
+
+# ------------------------------------------------------------ production defaults
+def test_default_client_factory_builds_a_client():
+    # The default used to hold a finished client, so calling it raised TypeError and
+    # every live fetch failed.
+    pytest.importorskip("httpx")
+    client = PoliteFetcher().client_factory()
+    try:
+        assert client.follow_redirects is False
+    finally:
+        client.close()
+
+
+def test_one_client_serves_every_request():
+    page = FakeResponse(headers=HTML_HEADERS, body=b"<html/>")
+    client = FakeClient({f"https://example.com/{i}": page for i in range(3)})
+    built: list[int] = []
+    fetcher, _, _ = _fetcher(client, client_factory=lambda: built.append(1) or client)
+
+    for i in range(3):
+        fetcher.fetch_page(f"https://example.com/{i}")
+
+    assert len(built) == 1
+
+
+# ------------------------------------------------------------------- pages
+def test_fetch_page_reports_where_the_content_came_from():
+    client = FakeClient(
+        {
+            "https://example.com/old": FakeResponse(status_code=301, headers={"location": "/new"}),
+            "https://example.com/new": FakeResponse(headers=HTML_HEADERS, body=b"<html>n</html>"),
+        }
+    )
+    fetcher, _, _ = _fetcher(client)
+
+    page = fetcher.fetch_page("https://example.com/old")
+
+    assert (page.url, page.html, page.status) == ("https://example.com/new", "<html>n</html>", 200)
+
+
+def test_fetch_page_says_why_a_page_was_skipped():
+    client = FakeClient({"https://example.com/x": FakeResponse(status_code=404)})
+    fetcher, _, _ = _fetcher(client)
+
+    with pytest.raises(PageSkipped, match="HTTP 404"):
+        fetcher.fetch_page("https://example.com/x")
+
+
+# -------------------------------------------------------------- Retry-After
+def _busy_then_ok(url: str, retry_after: str | None) -> FakeClient:
+    headers = {"retry-after": retry_after} if retry_after is not None else {}
+    answers = [
+        FakeResponse(status_code=429, headers=headers),
+        FakeResponse(headers=HTML_HEADERS, body=b"<html>ok</html>"),
+    ]
+    client = FakeClient({})
+    client.get = lambda u, headers=None: (client.calls.append((u, {})), answers.pop(0))[1]
+    return client
+
+
+def test_retry_after_is_waited_out_once():
+    url = "https://example.com/p"
+    fetcher, client, time = _fetcher(_busy_then_ok(url, "7"))
+
+    assert fetcher.fetch_html(url) == "<html>ok</html>"
+    assert time.sleeps == [7.0]
+    assert len(client.calls) == 2
+
+
+@pytest.mark.parametrize("retry_after", [None, "3600"])
+def test_no_blind_retry_and_no_endless_wait(retry_after):
+    url = "https://example.com/p"
+    fetcher, client, time = _fetcher(_busy_then_ok(url, retry_after))
+
+    with pytest.raises(PageSkipped, match="HTTP 429"):
+        fetcher.fetch_page(url)
+    assert len(client.calls) == 1 and time.sleeps == []
+
+
+def test_retry_after_accepts_a_date():
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    header = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=30), usegmt=True)
+    assert 25 < retry_after_seconds(header) <= 30
+    assert retry_after_seconds("soon") is None
+
+
+def test_threads_queue_for_one_host_instead_of_bursting():
+    from concurrent.futures import ThreadPoolExecutor
+
+    page = FakeResponse(headers=HTML_HEADERS, body=b"<html/>")
+    client = FakeClient({f"https://example.com/{i}": page for i in range(4)})
+    waits: list[float] = []
+    fetcher, _, _ = _fetcher(client, clock=lambda: 100.0, sleeper=waits.append)
+
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(fetcher.fetch_page, client.responses))
+
+    assert sorted(waits) == [1.0, 2.0, 3.0]  # four slots, one second apart
+
+
+# -------------------------------------------------------------- outbound proxy
+@pytest.fixture
+def behind_proxy(monkeypatch):
+    """A network with a proxy and no public DNS (many companies, most sandboxes)."""
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.setenv("NO_PROXY", "direct.example")
+
+
+def _no_dns(_host: str) -> list[str]:
+    raise socket.gaierror(-2, "Name or service not known")
+
+
+def test_unresolvable_name_is_left_to_the_proxy(behind_proxy):
+    assert SSRFPolicy(resolver=_no_dns).validate("https://docs.rs/x") == ("docs.rs", [])
+
+
+def test_unresolvable_name_is_refused_without_a_proxy():
+    with pytest.raises(UrlBlocked, match="could not resolve"):
+        SSRFPolicy(resolver=_no_dns).validate("https://docs.rs/x")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://direct.example/x",  # NO_PROXY: we would dial it ourselves
+        "http://docs.rs/x",  # only HTTPS is proxied
+        "https://intranet/x",
+        "https://metadata.google.internal/computeMetadata/v1/",
+        "https://printer.local/",
+    ],
+)
+def test_the_proxy_is_never_handed_an_internal_or_direct_name(behind_proxy, url):
+    with pytest.raises(UrlBlocked):
+        SSRFPolicy(resolver=_no_dns).validate(url)
+
+
+@pytest.mark.parametrize("host", ["10.0.0.7", "127.0.0.1", "[::1]", "169.254.169.254"])
+def test_private_addresses_stay_blocked_behind_a_proxy(behind_proxy, host):
+    with pytest.raises(UrlBlocked, match="blocked address"):
+        SSRFPolicy().validate(f"https://{host}/")
+
+
+def test_names_that_resolve_to_private_addresses_stay_blocked_behind_a_proxy(behind_proxy):
+    with pytest.raises(UrlBlocked, match="blocked address"):
+        SSRFPolicy(resolver=lambda _host: ["10.0.0.7"]).validate("https://rebind.example/")
+
+
+def test_the_proxy_itself_is_not_mistaken_for_a_rebound_peer(behind_proxy):
+    page = FakeResponse(headers=HTML_HEADERS, body=b"<html/>", peername=("127.0.0.1", 3128))
+    fetcher, _, _ = _fetcher(FakeClient({"https://example.com/p": page}))
+
+    assert fetcher.fetch_html("https://example.com/p") == "<html/>"
+
+
+# ------------------------------------------------------------------ encodings
+@pytest.mark.parametrize(
+    ("body", "header", "expected"),
+    [
+        ("café".encode(), "text/html", "café"),
+        ("café".encode("latin-1"), "text/html; charset=ISO-8859-1", "café"),
+        ('<meta charset="windows-1251">да'.encode("cp1251"), "text/html", "да"),
+        ("“café”".encode("cp1252"), "text/html", "“café”"),  # declares nothing
+        ("café".encode(), "text/html; charset=made-up", "café"),
+        ("café".encode()[:-1], "text/html", "caf"),  # the size cap split a character
+    ],
+)
+def test_pages_are_decoded_in_their_own_encoding(body, header, expected):
+    assert expected in decode_html(body, header)
+
+
+def test_fetch_json_paces_requests_but_leaves_robots_txt_to_crawlers():
+    url = "https://example.com/api?q=a+b"
+    client = FakeClient({url: FakeResponse(body=b'{"hits": [1]}')})
+    fetcher, client, _ = _fetcher(client, robots={"example.com": "User-agent: *\nDisallow: /api"})
+
+    assert fetcher.fetch_json("https://example.com/api", {"q": "a b"}) == {"hits": [1]}
+    client.responses[url] = FakeResponse(status_code=500)
+    with pytest.raises(PageSkipped, match="HTTP 500"):
+        fetcher.fetch_json("https://example.com/api", {"q": "a b"})

@@ -21,33 +21,51 @@ logger = logging.getLogger(__name__)
 
 
 def live_ports() -> tuple:
-    """Best live search/registry ports available; in-memory stubs otherwise.
+    """Live search and dataset-registry ports; an in-memory registry stub without its extra.
 
-    Web meta-search selects the Tavily adapter when ``TAVILY_API_KEY`` is set
-    (and the ``search`` extra is installed); the in-memory stub remains the
-    offline default so discovery never hard-fails for want of a key.
+    A general search engine the user configured is used alone: Tavily (``TAVILY_API_KEY``)
+    and/or their own SearXNG (``ADH_SEARXNG_URL``). Without one, web search still works
+    with no account, over Wikipedia and Hacker News.
     """
-    from adh.search import InMemoryDatasetRegistry, InMemorySearchProvider
+    from adh.search import (
+        HackerNewsSearch,
+        InMemoryDatasetRegistry,
+        SearxngSearch,
+        WebSearch,
+        WikipediaSearch,
+    )
 
-    tavily_key = get_settings().tavily_api_key_value
-    if tavily_key:
+    settings = get_settings()
+    engines: list = []
+    if settings.tavily_api_key_value:
         try:
             from adh.search.tavily_provider import TavilySearchProvider
 
-            search = TavilySearchProvider(api_key=tavily_key)
+            engines.append(TavilySearchProvider(api_key=settings.tavily_api_key_value))
         except Exception as exc:  # pragma: no cover - needs the search extra
-            logger.warning("Tavily search unavailable (%s); using in-memory stub", exc)
-            search = InMemorySearchProvider()
-    else:
-        search = InMemorySearchProvider()
-    try:
-        from adh.search.hf_registry import HfDatasetRegistry
+            logger.warning("Tavily search unavailable (%s); searching without a key", exc)
+    if settings.searxng_url:
+        engines.append(SearxngSearch(settings.searxng_url))
+    engines = engines or [WikipediaSearch(), HackerNewsSearch()]
+    search = engines[0] if len(engines) == 1 else WebSearch(engines)
+    return search, _live_registry() or InMemoryDatasetRegistry()
 
-        registry = HfDatasetRegistry()
-    except Exception as exc:  # pragma: no cover - needs the datasets extra
-        logger.warning("HF dataset registry unavailable (%s); using in-memory stub", exc)
-        registry = InMemoryDatasetRegistry()
-    return search, registry
+
+def _live_registry():
+    """The Hugging Face Hub, or ``None`` when a dataset found there could not be loaded.
+
+    Loading takes the ``datasets`` library. Finding datasets without it is worse than not
+    looking: the plan would count a topic as covered and acquisition would fail on it.
+    """
+    missing = [name for name in ("huggingface_hub", "datasets") if not _find_module(name)]
+    if missing:
+        logger.warning(
+            "existing datasets are not searched: %s not installed", " and ".join(missing)
+        )
+        return None
+    from adh.search.hf_registry import HfDatasetRegistry
+
+    return HfDatasetRegistry()
 
 
 def _find_module(name: str) -> bool:
@@ -131,14 +149,22 @@ def live_media_provider():
 # Followed-page gates for live crawls, calibrated on live run rust-async-50 (pages
 # the generator skipped as non-substantive vs pages that produced records, judged
 # against the aspect's topic + keywords): BM25 >= 0.35 plus >= 200 tokens kept 11/11
-# productive followed pages and dropped 50/60 skipped ones. Seeds are always kept.
+# productive followed pages and dropped 50/60 skipped ones. Seeds are not judged off topic.
 LIVE_CONTENT_THRESHOLD = 0.35
 LIVE_MIN_CONTENT_TOKENS = 200
+LIVE_FETCH_HEADROOM = 3  # pages loaded per page wanted, at most
 
 
 def _live_web_fetcher():
     from adh.channels.web import Crawl4AIContentFetcher
+    from adh.channels.web.internal.service import ServiceConfig
 
+    steering = {
+        "config": ServiceConfig(http_first=True, host_interval_s=0.5),
+        "min_content_tokens": LIVE_MIN_CONTENT_TOKENS,
+        "topic_links_first": True,
+        "fetch_headroom": LIVE_FETCH_HEADROOM,
+    }
     try:
         import rank_bm25  # noqa: F401 - the BM25 judge's backend (the `web` extra)
     except ImportError:
@@ -146,13 +172,11 @@ def _live_web_fetcher():
             "[adh] rank_bm25 missing: followed pages are not relevance-judged",
             file=sys.stderr,
         )
-        return Crawl4AIContentFetcher(min_content_tokens=LIVE_MIN_CONTENT_TOKENS)
+        return Crawl4AIContentFetcher(**steering)
     from adh.channels.web.internal.relevance import Bm25RelevanceJudge
 
     return Crawl4AIContentFetcher(
-        judge=Bm25RelevanceJudge(),
-        content_threshold=LIVE_CONTENT_THRESHOLD,
-        min_content_tokens=LIVE_MIN_CONTENT_TOKENS,
+        judge=Bm25RelevanceJudge(), content_threshold=LIVE_CONTENT_THRESHOLD, **steering
     )
 
 
@@ -192,8 +216,14 @@ def live_channels() -> dict:
     return channels
 
 
-# Topics a planner researches: one per this many target records, from two to six.
-RECORDS_PER_PLANNED_ASPECT = 5
+# How a planner's judgement is used. A topic per five target records, from two to six; stop
+# searching a topic at four pages the model calls good; and reuse a dataset only on a "good",
+# because a "maybe" would stop the search for pages on that topic.
+PLANNED_DISCOVERY = {
+    "records_per_aspect": 5,
+    "enough_sources": 4,
+    "dataset_shape_threshold": 0.6,
+}
 
 
 def live_agent_factory(discovery_model: str | None) -> Callable:
@@ -227,7 +257,7 @@ def live_agent_factory(discovery_model: str | None) -> Callable:
             search=search,
             registry=registry,
             media_provider=live_media_provider(),
-            config=DiscoveryConfig(records_per_aspect=RECORDS_PER_PLANNED_ASPECT),
+            config=DiscoveryConfig(**PLANNED_DISCOVERY),
         )
         if get_settings().discovery_agent != "deep":
             return planned
