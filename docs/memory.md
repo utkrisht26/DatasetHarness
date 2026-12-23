@@ -114,6 +114,10 @@ text and for images with captions, and never ships filler.
   and if it stays busy the run pauses (exit 4). Commons limits shared cloud addresses heavily.
 - **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop,
   searches side by side over keyless engines (`search/keyless.py`), nothing asked twice.
+- **A page keeps its sentences whole** (`channels/web/internal/pruning.py`). Crawl4AI's filter also
+  scored the elements within a sentence and cut linked terms out: "levels with a , a wooden frame"
+  had lost *chorobates*, and a record then called it a plumbline. Linked function names in
+  documentation went the same way. Blocks are judged as before; inside one, only footnote marks go.
 - **Fewer pages, more from each** (`channels/web/passages.py`, `_TextQuota` in `engine_a.py`):
   on the same recorded web (`eval/bench_discovery.py`), a job on Rust macros went from 60-125
   page requests to 11 and from 10-18 useful passages to 33; one on Roman aqueducts from 341

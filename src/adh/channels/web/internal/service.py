@@ -158,10 +158,11 @@ def _default_run_config(
 ) -> object:  # pragma: no cover - needs crawl4ai
     # crawl4ai 0.9 moved the content filter behind the markdown generator;
     # ``CrawlerRunConfig(content_filter=...)`` (the 0.8 signature) is gone. The
-    # PruningContentFilter still produces ``result.markdown.fit_markdown``.
+    # pruning filter still produces ``result.markdown.fit_markdown``.
     from crawl4ai import CrawlerRunConfig, ProxyConfig
-    from crawl4ai.content_filter_strategy import PruningContentFilter
     from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
+
+    from .pruning import SentencePruningFilter
 
     # Neither the browser nor Crawl4AI reads the proxy variables by itself.
     proxy = proxy_for(request.url)
@@ -170,7 +171,7 @@ def _default_run_config(
         check_robots_txt=request.respect_robots_txt,
         verbose=False,
         markdown_generator=DefaultMarkdownGenerator(
-            content_filter=PruningContentFilter(threshold=0.48),
+            content_filter=SentencePruningFilter(threshold=0.48),
             # Links are collected separately. Their addresses are a quarter to 40% of a
             # page's text, and a model reading it pays for every character.
             options={"ignore_links": True, "ignore_images": True},
