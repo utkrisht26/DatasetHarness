@@ -238,6 +238,24 @@ def test_probe_webm_without_a_duration_raises(tmp_path, data):
         probe_media(_clip_file(tmp_path, data, "clip.webm"))
 
 
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("empty-mvhd.mp4", _box(b"ftyp", b"isom") + _box(b"moov", _box(b"mvhd"))),
+        ("short-mvhd.mp4", _box(b"ftyp", b"isom") + _box(b"moov", _box(b"mvhd", bytes(9)))),
+        ("nan.webm", _webm_bytes(duration_ms=float("nan"))),
+        ("negative.webm", _webm_bytes(duration_ms=-5.0)),
+    ],
+)
+def test_a_damaged_header_is_an_unreadable_file_not_a_crash(tmp_path, name, data):
+    """An IndexError here ended the whole run, again on every resume: the file stays on disk."""
+    path = tmp_path / name
+    path.write_bytes(data)
+
+    with pytest.raises(MediaProbeError):
+        probe_media(path)
+
+
 def test_sniffed_magic_beats_the_file_extension(tmp_path):
     mislabeled_png = _clip_file(tmp_path, _png_bytes(), name="photo.mp4")
     mislabeled_mp4 = _clip_file(tmp_path, _mp4_bytes(duration_s=1.5), name="clip.png")

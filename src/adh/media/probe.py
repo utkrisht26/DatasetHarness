@@ -20,6 +20,7 @@ TODO(ffprobe): optional richer probing when an ffprobe binary is available.
 from __future__ import annotations
 
 import io
+import math
 import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -426,12 +427,24 @@ def probe_media(path: str | Path) -> MediaProbeResult:
 
     The extension participates only as an mp4-family tie-break (MOVs may open
     with ``wide``/``skip`` instead of ``ftyp``). Everything mislabeled still
-    probes by its true content; anything unrecognized raises.
+    probes by its true content; anything unrecognized raises, and so does a header cut
+    short or damaged in whatever way: files from the web hold every one of them.
     """
     p = Path(path)
     with p.open("rb") as fh:
         head = fh.read(64)
-    kind = _sniff(head)
+    try:
+        found = _probe_kind(_sniff(head), p, head)
+    except MediaProbeError:
+        raise
+    except (struct.error, IndexError, ValueError, OSError) as exc:
+        raise MediaProbeError(f"{p.name}: damaged header ({exc})") from exc
+    if found.duration_s is not None and not 0 <= found.duration_s < math.inf:
+        raise MediaProbeError(f"{p.name}: impossible duration {found.duration_s}")
+    return found
+
+
+def _probe_kind(kind: str | None, p: Path, head: bytes) -> MediaProbeResult:
     if kind == "jpeg":
         return _probe_jpeg(p)
     if kind == "png":
