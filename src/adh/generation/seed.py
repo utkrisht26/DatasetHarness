@@ -28,7 +28,9 @@ from __future__ import annotations
 import logging
 import random
 import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
+from itertools import count, product
 from typing import Protocol, runtime_checkable
 
 from adh.contract import JobSpec, SourceChannel, is_media_modality
@@ -85,9 +87,7 @@ def persona_grid(
     """The deterministic persona-hub grid: role x expertise x intent cross-product."""
     return tuple(
         f"{role}, {level}-level, motivated by {intent}"
-        for role in roles
-        for level in expertise
-        for intent in intents
+        for role, level, intent in product(roles, expertise, intents)
     )
 
 
@@ -115,6 +115,26 @@ class UnitContext:
     derived_from: tuple[str, ...] = ()
     rng: random.Random = field(default_factory=random.Random)
 
+    def seed(self, suffix: str, *, persona: str, difficulty: str, **evolution: str) -> SeedPoint:
+        """One seed point of this unit; ``suffix`` tells it apart from its siblings."""
+        return SeedPoint(
+            seed_id=f"{self.unit_prefix}:{suffix}",
+            job_id=self.job_id,
+            aspect_id=self.aspect_id,
+            topic=self.topic,
+            keywords=self.keywords,
+            persona=persona,
+            difficulty=difficulty,
+            source_channel=self.source_channel,
+            grounding_uri=self.grounding_uri,
+            grounding_preview=self.grounding_preview,
+            source_url=self.source_url,
+            source_license=self.source_license,
+            source_sha256=self.source_sha256,
+            derived_from=self.derived_from,
+            **evolution,
+        )
+
 
 @runtime_checkable
 class DiversityStrategy(Protocol):
@@ -132,31 +152,9 @@ class PersonaGridStrategy:
     personas: tuple[str, ...] = DEFAULT_PERSONAS
     difficulties: tuple[str, ...] = DEFAULT_DIFFICULTIES
 
-    def combos(self):
-        for p in self.personas:
-            for d in self.difficulties:
-                yield p, d
-
     def expand(self, ctx: UnitContext) -> list[SeedPoint]:
-        return [
-            SeedPoint(
-                seed_id=f"{ctx.unit_prefix}:{i}",
-                job_id=ctx.job_id,
-                aspect_id=ctx.aspect_id,
-                topic=ctx.topic,
-                keywords=ctx.keywords,
-                persona=persona,
-                difficulty=difficulty,
-                source_channel=ctx.source_channel,
-                grounding_uri=ctx.grounding_uri,
-                grounding_preview=ctx.grounding_preview,
-                source_url=ctx.source_url,
-                source_license=ctx.source_license,
-                source_sha256=ctx.source_sha256,
-                derived_from=ctx.derived_from,
-            )
-            for i, (persona, difficulty) in enumerate(self.combos())
-        ]
+        combos = product(self.personas, self.difficulties)
+        return [ctx.seed(str(i), persona=p, difficulty=d) for i, (p, d) in enumerate(combos)]
 
 
 @dataclass(frozen=True)
@@ -175,40 +173,21 @@ class EvolInstructStrategy:
     ops: tuple[str, ...] = EVOLUTION_OPS
 
     def expand(self, ctx: UnitContext) -> list[SeedPoint]:
-        seeds: list[SeedPoint] = []
-        j = 0
-        for op in self.ops:
-            grade = min(_OP_DIFFICULTY.get(op, 0), len(self.difficulties) - 1)
-            difficulty = self.difficulties[grade]
-            directive = self._directive(op, ctx)
-            for persona in self.personas:
-                seeds.append(
-                    SeedPoint(
-                        seed_id=f"{ctx.unit_prefix}:evo:{j}",
-                        job_id=ctx.job_id,
-                        aspect_id=ctx.aspect_id,
-                        topic=ctx.topic,
-                        keywords=ctx.keywords,
-                        persona=persona,
-                        difficulty=difficulty,
-                        source_channel=ctx.source_channel,
-                        grounding_uri=ctx.grounding_uri,
-                        grounding_preview=ctx.grounding_preview,
-                        source_url=ctx.source_url,
-                        source_license=ctx.source_license,
-                        source_sha256=ctx.source_sha256,
-                        derived_from=ctx.derived_from,
-                        evolution_op=op,
-                        directive=directive,
-                    )
-                )
-                j += 1
-        return seeds
+        return [
+            ctx.seed(
+                f"evo:{i}",
+                persona=persona,
+                difficulty=self.difficulties[min(_OP_DIFFICULTY[op], len(self.difficulties) - 1)],
+                evolution_op=op,
+                directive=self._directive(op, ctx),
+            )
+            for i, (op, persona) in enumerate(product(self.ops, self.personas))
+        ]
 
     @staticmethod
     def _directive(op: str, ctx: UnitContext) -> str:
         kw0 = ctx.keywords[0] if ctx.keywords else ctx.topic
-        return _EVOL_DIRECTIVES.get(op, "{topic}").format(topic=ctx.topic, kw0=kw0)
+        return _EVOL_DIRECTIVES[op].format(topic=ctx.topic, kw0=kw0)
 
 
 @dataclass(frozen=True)
@@ -230,31 +209,9 @@ class PersonaHubStrategy:
         grid = persona_grid(self.roles, self.expertise, self.intents)
         n = min(len(self.personas) * len(self.difficulties), len(grid))
         offset = ctx.rng.randrange(len(grid))
-        picked = [grid[(offset + m) % len(grid)] for m in range(n)]
-        seeds: list[SeedPoint] = []
-        j = 0
-        for persona in picked:
-            for difficulty in self.difficulties:
-                seeds.append(
-                    SeedPoint(
-                        seed_id=f"{ctx.unit_prefix}:hub:{j}",
-                        job_id=ctx.job_id,
-                        aspect_id=ctx.aspect_id,
-                        topic=ctx.topic,
-                        keywords=ctx.keywords,
-                        persona=persona,
-                        difficulty=difficulty,
-                        source_channel=ctx.source_channel,
-                        grounding_uri=ctx.grounding_uri,
-                        grounding_preview=ctx.grounding_preview,
-                        source_url=ctx.source_url,
-                        source_license=ctx.source_license,
-                        source_sha256=ctx.source_sha256,
-                        derived_from=ctx.derived_from,
-                    )
-                )
-                j += 1
-        return seeds
+        personas = [grid[(offset + m) % len(grid)] for m in range(n)]
+        combos = product(personas, self.difficulties)
+        return [ctx.seed(f"hub:{i}", persona=p, difficulty=d) for i, (p, d) in enumerate(combos)]
 
 
 @dataclass(frozen=True)
@@ -266,24 +223,7 @@ class OneRecordStrategy:
     """
 
     def expand(self, ctx: UnitContext) -> list[SeedPoint]:
-        return [
-            SeedPoint(
-                seed_id=f"{ctx.unit_prefix}:asset",
-                job_id=ctx.job_id,
-                aspect_id=ctx.aspect_id,
-                topic=ctx.topic,
-                keywords=ctx.keywords,
-                persona="",
-                difficulty="basic",
-                source_channel=ctx.source_channel,
-                grounding_uri=ctx.grounding_uri,
-                grounding_preview=ctx.grounding_preview,
-                source_url=ctx.source_url,
-                source_license=ctx.source_license,
-                source_sha256=ctx.source_sha256,
-                derived_from=ctx.derived_from,
-            )
-        ]
+        return [ctx.seed("asset", persona="", difficulty="basic")]
 
 
 def resolve_strategy(
@@ -361,45 +301,57 @@ class SeedEngine:
         by_aspect = {a.aspect_id: a for a in aspects}
         # grounding units per aspect: one per corpus chunk / handoff, or a topic-only
         # unit for aspects with neither
-        units: dict[str, list[SeedPoint]] = {}
-        ordinals: dict[str, int] = {}
+        units: defaultdict[str, list[SeedPoint]] = defaultdict(list)
+        ordinals: defaultdict[str, count] = defaultdict(count)
 
-        def _next_ordinal(aid: str) -> int:
-            n = ordinals.get(aid, 0)
-            ordinals[aid] = n + 1
-            return n
+        def rng(aspect_id: str) -> random.Random:
+            return random.Random(f"{seed_value}:{aspect_id}:{next(ordinals[aspect_id])}")
 
         for ch in chunks:
             aspect = by_aspect.get(ch.aspect_id)
-            ctx = self._ctx_for_chunk(
-                job_id,
-                ch,
-                aspect,
-                rng=random.Random(f"{seed_value}:{ch.aspect_id}:{_next_ordinal(ch.aspect_id)}"),
+            ctx = UnitContext(
+                unit_prefix=ch.chunk_id,
+                job_id=job_id,
+                aspect_id=ch.aspect_id,
+                topic=aspect.topic if aspect else ch.aspect_id,
+                keywords=aspect.keywords if aspect else (),
+                source_channel=ch.source_channel,
+                grounding_uri=ch.content_uri,
+                grounding_preview=ch.text_preview,
+                source_url=ch.source_url,
+                source_license=ch.source_license,
+                source_sha256=ch.source_sha256,
+                derived_from=(ch.chunk_id,),
+                rng=rng(ch.aspect_id),
             )
-            units.setdefault(ch.aspect_id, []).extend(strategy.expand(ctx))
+            units[ch.aspect_id] += strategy.expand(ctx)
         if media:  # an aspect with no asset has nothing to caption
             handoffs, aspects = [], ()
-        for h in handoffs:
-            ctx = self._ctx_for_handoff(
-                job_id,
-                h,
-                by_aspect,
-                rng=random.Random(f"{seed_value}:{h.aspect_id}:{_next_ordinal(h.aspect_id)}"),
+
+        def synthesis(owner: str, unit: Aspect | SynthesisHandoff, keywords) -> list[SeedPoint]:
+            """Seeds for a topic with no source text."""
+            ctx = UnitContext(
+                unit_prefix=f"{owner}:{unit.aspect_id}:synth",
+                job_id=job_id,
+                aspect_id=unit.aspect_id,
+                topic=unit.topic,
+                keywords=keywords,
+                source_channel=SourceChannel.SYNTHESIS,
+                rng=rng(unit.aspect_id),
             )
-            units.setdefault(h.aspect_id, []).extend(strategy.expand(ctx))
+            return strategy.expand(ctx)
+
+        for h in handoffs:
+            aspect = by_aspect.get(h.aspect_id)
+            keywords = aspect.keywords if aspect else tuple(h.keywords)
+            units[h.aspect_id] += synthesis(h.job_id, h, keywords)
         if spec is not None and SourceChannel.SYNTHESIS not in spec.discovery.channels:
             # The spec wants records grounded in sources: a topic nothing was found for
             # gets none, instead of ones written from the model's memory.
             aspects = tuple(a for a in aspects if a.aspect_id in units)
         for a in aspects:
             if a.aspect_id not in units:
-                ctx = self._ctx_for_aspect(
-                    job_id,
-                    a,
-                    rng=random.Random(f"{seed_value}:{a.aspect_id}:{_next_ordinal(a.aspect_id)}"),
-                )
-                units[a.aspect_id] = strategy.expand(ctx)
+                units[a.aspect_id] = synthesis(job_id, a, a.keywords)
 
         order = sorted(units)  # deterministic aspect order
         for aid in order:
@@ -420,54 +372,6 @@ class SeedEngine:
                     seed_point = pool[index]
                     out.append(replace(seed_point, seed_id=f"{seed_point.seed_id}:again{again}"))
         return out
-
-    # ------------------------------------------------------------------ unit contexts
-    def _ctx_for_chunk(
-        self, job_id: str, ch: CorpusChunk, aspect: Aspect | None, *, rng: random.Random
-    ) -> UnitContext:
-        topic = aspect.topic if aspect else ch.aspect_id
-        keywords = aspect.keywords if aspect else ()
-        return UnitContext(
-            unit_prefix=ch.chunk_id,
-            job_id=job_id,
-            aspect_id=ch.aspect_id,
-            topic=topic,
-            keywords=keywords,
-            source_channel=ch.source_channel,
-            grounding_uri=ch.content_uri,
-            grounding_preview=ch.text_preview,
-            source_url=ch.source_url,
-            source_license=ch.source_license,
-            source_sha256=ch.source_sha256,
-            derived_from=(ch.chunk_id,),
-            rng=rng,
-        )
-
-    def _ctx_for_handoff(
-        self, job_id: str, h: SynthesisHandoff, by_aspect: dict[str, Aspect], *, rng: random.Random
-    ) -> UnitContext:
-        aspect = by_aspect.get(h.aspect_id)
-        keywords = aspect.keywords if aspect else tuple(h.keywords)
-        return UnitContext(
-            unit_prefix=f"{h.job_id}:{h.aspect_id}:synth",
-            job_id=job_id,
-            aspect_id=h.aspect_id,
-            topic=h.topic,
-            keywords=keywords,
-            source_channel=SourceChannel.SYNTHESIS,
-            rng=rng,
-        )
-
-    def _ctx_for_aspect(self, job_id: str, a: Aspect, *, rng: random.Random) -> UnitContext:
-        return UnitContext(
-            unit_prefix=f"{job_id}:{a.aspect_id}:synth",
-            job_id=job_id,
-            aspect_id=a.aspect_id,
-            topic=a.topic,
-            keywords=a.keywords,
-            source_channel=SourceChannel.SYNTHESIS,
-            rng=rng,
-        )
 
 
 @dataclass
@@ -530,10 +434,8 @@ def coverage_report(
     ``thin_aspects`` are those under ``thin_fraction`` of an even target split — the
     signal the driver uses to request coverage-gap re-discovery (OUTLINE §1.0/§2.1).
     """
-    per_aspect: dict[str, int] = {a.aspect_id: 0 for a in planned_aspects}
-    for aid in accepted_aspect_ids:
-        per_aspect[aid] = per_aspect.get(aid, 0) + 1
-    n_aspects = max(len(per_aspect), 1)
-    target = target_records / n_aspects
+    counts = Counter(accepted_aspect_ids)
+    per_aspect = {a.aspect_id: 0 for a in planned_aspects} | counts
+    target = target_records / max(len(per_aspect), 1)
     thin = tuple(aid for aid, n in per_aspect.items() if n < thin_fraction * target)
     return CoverageReport(per_aspect=per_aspect, target_per_aspect=target, thin_aspects=thin)
