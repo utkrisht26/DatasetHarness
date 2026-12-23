@@ -131,7 +131,7 @@ def render_generation_prompt(seed: SeedPoint, spec: JobSpec, *, grounding: str =
         f"Topic: {seed.topic}",
         f"Write for: {seed.persona}. Difficulty: {seed.difficulty}.",
         f"Task categories: {', '.join(spec.task_categories)}.",
-        f"Language: {spec.languages[0] if spec.languages else 'en'}.",
+        f"Language: {spec.primary_language}.",
     ]
     if seed.directive:
         lines.append(f"Angle: {seed.directive}")

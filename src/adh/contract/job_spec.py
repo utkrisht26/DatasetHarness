@@ -241,6 +241,11 @@ class JobSpec(BaseModel):
 
         return self
 
+    @property
+    def primary_language(self) -> str:
+        """The language records are written in: the first one listed."""
+        return self.languages[0] if self.languages else "en"
+
     def _has_eval_split(self) -> bool:
         return any(
             name in EVAL_SPLIT_NAMES and float(frac) > 0 for name, frac in self.splits.items()

@@ -170,7 +170,7 @@ class SearxngSearch:
 
 def _language(spec: JobSpec) -> str:
     """The job's first language as a bare code: ``en-US`` -> ``en``."""
-    return (spec.languages[0] if spec.languages else "en").split("-")[0].lower()
+    return spec.primary_language.split("-")[0].lower()
 
 
 def _snippet(text: str | None) -> str:

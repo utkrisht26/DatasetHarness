@@ -11,8 +11,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from typing import Any
 
-from adh.contract import MediaRef, SourceChannel, VerifiabilityTier
+from adh.contract import JobSpec, MediaRef, SourceChannel, VerifiabilityTier
 from adh.provenance import sha256_hex
 from adh.verifiers import VerifierRequest
 
@@ -102,6 +103,28 @@ class Candidate:
     # The passage the writer was given, so that the judges can check against it. Local-only
     # like ``staged_path``: its licence may not allow shipping it.
     source_text: str | None = None
+
+    @classmethod
+    def from_seed(
+        cls, seed: SeedPoint, spec: JobSpec, *, input: str, output: str, **fields: Any
+    ) -> Candidate:
+        """A candidate with its seed's lineage and its job's settings filled in."""
+        web = (seed.source_url or "").startswith(("http://", "https://"))
+        lineage = {
+            "candidate_id": make_candidate_id(seed.job_id, seed.aspect_id, input, output),
+            "job_id": seed.job_id,
+            "aspect_id": seed.aspect_id,
+            "verifiability_tier": spec.verifiability_tier,
+            "source_channel": seed.source_channel,
+            "source_url": seed.source_url if web else None,
+            "source_license": seed.source_license,
+            "source_sha256": seed.source_sha256,
+            "derived_from": seed.derived_from,
+            "generation_params": dict(spec.generation_params),
+            "language": spec.primary_language,
+            "task_category": spec.task_categories[0] if spec.task_categories else None,
+        }
+        return cls(input=input, output=output, **{**lineage, **fields})
 
     def to_verifier_request(self) -> VerifierRequest:
         # Media candidates thread their staged clip through so deterministic

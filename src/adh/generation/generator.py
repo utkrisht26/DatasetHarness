@@ -18,19 +18,21 @@ filler under the job's name. The heuristic runs only when no model is configured
 from __future__ import annotations
 
 import json
+import keyword
 import logging
 import re
 from dataclasses import dataclass
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from adh.contract import JobSpec, VerifiabilityTier, is_media_modality
 from adh.corpus import CorpusStore
-from adh.llm import ModelUnavailableError, UsageTracker, as_unavailable
+from adh.llm import ModelUnavailableError, TokenUsage, UsageTracker, as_unavailable
 from adh.llm.structured import TRUNCATION_REASONS, finish_reason, message_text, schema_kwargs
 from adh.provenance import approx_token_count, sha256_prefixed
 
-from .models import Candidate, SeedPoint, make_candidate_id
+from .models import Candidate, SeedPoint
 from adh.llm.prompts import (
+    GENERATION_GROUNDING_BUDGET,
     GENERATION_JSON_CORRECTION,
     facts_first,
     generation_system_prompt,
@@ -66,10 +68,6 @@ class Generator(Protocol):
 
 
 # --------------------------------------------------------------------- helpers
-def _task_category(spec: JobSpec) -> str | None:
-    return spec.task_categories[0] if spec.task_categories else None
-
-
 def _grounding_text(seed: SeedPoint, store: CorpusStore | None) -> str:
     """Retrieve the seed's full grounding text (context-offload read), else preview."""
     if store is not None and seed.grounding_uri:
@@ -81,12 +79,10 @@ def _grounding_text(seed: SeedPoint, store: CorpusStore | None) -> str:
     return seed.grounding_preview
 
 
-def _source_url(seed: SeedPoint) -> str | None:
-    url = seed.source_url
-    return url if isinstance(url, str) and url.startswith(("http://", "https://")) else None
-
-
 # --------------------------------------------------------------------- heuristic
+_CODE_KEYWORDS = frozenset({"code", "macro", "async", "rust", "python"})
+
+
 @dataclass
 class HeuristicGenerator:
     """Deterministic, offline generator — the test seam (no model, no network)."""
@@ -94,71 +90,43 @@ class HeuristicGenerator:
     def generate(
         self, seed: SeedPoint, *, spec: JobSpec, store: CorpusStore | None = None
     ) -> list[Candidate]:
-        grounding = _grounding_text(seed, store)
-        tier = spec.verifiability_tier
-        if tier == VerifiabilityTier.HARD:
-            payload = self._hard_payload(seed, spec)
+        if spec.verifiability_tier == VerifiabilityTier.HARD:
+            input_text, output_text, reference, tests = self._hard_payload(seed, spec)
         else:
-            payload = self._soft_payload(seed, grounding)
-        input_text, output_text, reference, tests = payload
+            input_text, output_text = self._soft_payload(seed, _grounding_text(seed, store))
+            reference = tests = None
         return [
-            Candidate(
-                candidate_id=make_candidate_id(
-                    seed.job_id, seed.aspect_id, input_text, output_text
-                ),
-                job_id=seed.job_id,
-                aspect_id=seed.aspect_id,
-                verifiability_tier=tier,
+            Candidate.from_seed(
+                seed,
+                spec,
                 input=input_text,
                 output=output_text,
                 reference=reference,
                 tests=tests,
-                source_channel=seed.source_channel,
-                source_url=_source_url(seed),
-                source_license=seed.source_license,
-                source_sha256=seed.source_sha256,
-                derived_from=seed.derived_from,
                 model_id="heuristic:adh",
                 prompt_hash=sha256_prefixed(f"{seed.seed_id}:{seed.persona}:{seed.difficulty}"),
-                generation_params=dict(spec.generation_params),
-                pipeline_step="text-generation",
                 input_tokens=approx_token_count(input_text),
                 output_tokens=approx_token_count(output_text),
-                language=spec.languages[0] if spec.languages else "en",
-                task_category=_task_category(spec),
-                cost_usd=0.0,
             )
         ]
 
     def _hard_payload(self, seed: SeedPoint, spec: JobSpec):
-        import keyword
-
-        kws = set(seed.keywords)
-        if spec.modality == "code" or ({"code", "macro", "async", "rust", "python"} & kws):
-            raw = re.sub(
-                r"[^a-z0-9_]",
-                "",
-                (seed.keywords[0] if seed.keywords else "echo").lower(),
-            )
-            fn = (
-                f"{raw}_fn"
-                if (not raw or not raw.isidentifier() or keyword.iskeyword(raw))
-                else raw
-            )
-            code = f"def {fn}(x):\n    return x\n"
-            tests = f"def test_{fn}():\n    assert {fn}(1) == 1\n    assert {fn}('a') == 'a'\n"
+        if spec.modality == "code" or not _CODE_KEYWORDS.isdisjoint(seed.keywords):
+            fn = re.sub(r"[^a-z0-9_]", "", (seed.keywords or ("echo",))[0].lower())
+            if not fn.isidentifier() or keyword.iskeyword(fn):
+                fn = f"{fn}_fn"
             return (
                 f"Write a Python function `{fn}` that returns its argument.",
-                code,
+                f"def {fn}(x):\n    return x\n",
                 None,
-                tests,
+                f"def test_{fn}():\n    assert {fn}(1) == 1\n    assert {fn}('a') == 'a'\n",
             )
         # math default: a deterministic, symbolically-checkable arithmetic fact
         a, b = (len(seed.topic) % 9) + 1, (len(seed.persona) % 9) + 1
         return (f"What is {a} + {b}?", f"The answer is {a + b}.", str(a + b), None)
 
     def _soft_payload(self, seed: SeedPoint, grounding: str):
-        excerpt = " ".join(grounding.split())[:400] if grounding else ""
+        excerpt = " ".join(grounding.split())[:400]
         prefix = f"As {seed.persona}, " if seed.persona else ""
         question = f"{prefix}explain {seed.topic} at a {seed.difficulty} level."
         if excerpt:
@@ -168,7 +136,7 @@ class HeuristicGenerator:
                 f"{seed.topic.capitalize()} concerns {', '.join(seed.keywords[:3]) or 'the topic'}. "
                 f"At a {seed.difficulty} level, the key idea is to apply it deliberately."
             )
-        return (question, answer, None, None)
+        return question, answer
 
 
 # --------------------------------------------------------------------- llm
@@ -188,7 +156,7 @@ class LlmGenerator:
 
     model_id: str
     usage: UsageTracker | None = None
-    max_grounding_chars: int = 4000
+    max_grounding_chars: int = GENERATION_GROUNDING_BUDGET
 
     def __post_init__(self) -> None:
         from adh.llm import build_chat_model
@@ -200,7 +168,7 @@ class LlmGenerator:
     def generate(
         self, seed: SeedPoint, *, spec: JobSpec, store: CorpusStore | None = None
     ) -> list[Candidate]:
-        from langchain_core.messages import HumanMessage, SystemMessage
+        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
         grounding = _grounding_text(seed, store)[: self.max_grounding_chars]
         sys = generation_system_prompt()
@@ -209,10 +177,8 @@ class LlmGenerator:
             **_invoke_params(spec.generation_params),
             **schema_kwargs(self._model, _reply_schema(spec, grounded=bool(grounding.strip()))),
         }
-        response = self._model.invoke(
-            [SystemMessage(content=sys), HumanMessage(content=human)], **gen_params
-        )
-        delta = self.usage.add_message(response) if self.usage is not None else None
+        messages = [SystemMessage(content=sys), HumanMessage(content=human)]
+        response, delta = self._invoke(messages, gen_params)
         text = message_text(response)
         payload = _parse_payload(text)
         if payload is None:
@@ -221,15 +187,14 @@ class LlmGenerator:
             # the JSON despite the system prompt (b6b176e6 lost ~a third of its calls
             # this way). Still unparseable -> return empty and let routing escalate.
             if finish_reason(response) in TRUNCATION_REASONS:
-                payload, delta_re = self._retry_truncated(
-                    sys=sys, human=human, gen_params=gen_params, seed_id=seed.seed_id
-                )
+                gen_params = _with_headroom(gen_params, seed_id=seed.seed_id)
             else:
-                payload, delta_re = self._reask(
-                    sys=sys, human=human, prior=text, gen_params=gen_params
-                )
-            if delta is not None and delta_re is not None:
-                delta = delta + delta_re
+                correction = HumanMessage(content=GENERATION_JSON_CORRECTION)
+                messages = [*messages, AIMessage(content=text), correction]
+            response, retry_delta = self._invoke(messages, gen_params)
+            payload = _parse_payload(message_text(response))
+            if delta is not None:
+                delta += retry_delta
         if payload is None:
             logger.warning(
                 "generator produced unparseable output for seed %s — rejected reply head: %.200r",
@@ -250,72 +215,42 @@ class LlmGenerator:
         if not input_text or not output_text:
             return []
         return [
-            Candidate(
-                candidate_id=make_candidate_id(
-                    seed.job_id, seed.aspect_id, input_text, output_text
-                ),
-                job_id=seed.job_id,
-                aspect_id=seed.aspect_id,
-                verifiability_tier=spec.verifiability_tier,
+            Candidate.from_seed(
+                seed,
+                spec,
                 input=input_text,
                 output=output_text,
                 reference=_opt_str(payload.get("reference")),
                 tests=_opt_str(payload.get("tests")),
-                source_channel=seed.source_channel,
-                source_url=_source_url(seed),
-                source_license=seed.source_license,
-                source_sha256=seed.source_sha256,
-                derived_from=seed.derived_from,
                 model_id=self.model_id,
                 prompt_hash=sha256_prefixed(human),
                 system_prompt_hash=sha256_prefixed(sys),
-                generation_params=dict(spec.generation_params),
-                pipeline_step="text-generation",
                 input_tokens=delta.input_tokens if delta else approx_token_count(human),
-                output_tokens=(delta.output_tokens if delta else approx_token_count(output_text)),
-                language=spec.languages[0] if spec.languages else "en",
-                task_category=_task_category(spec),
+                output_tokens=delta.output_tokens if delta else approx_token_count(output_text),
                 cost_usd=(delta.cost_usd or 0.0) if delta else 0.0,
                 source_text=grounding.strip() or None,
             )
         ]
 
-    def _retry_truncated(self, *, sys: str, human: str, gen_params: dict, seed_id: str):
-        """Re-run the same prompt with more completion budget; returns (payload, delta)."""
-        from langchain_core.messages import HumanMessage, SystemMessage
+    def _invoke(self, messages: list, params: dict) -> tuple[Any, TokenUsage | None]:
+        """One metered call: the reply, and what it spent when a tracker is set."""
+        response = self._model.invoke(messages, **params)
+        return response, self.usage.add_message(response) if self.usage is not None else None
 
-        budget = int(gen_params.get("max_tokens") or _DEFAULT_MAX_TOKENS)
-        raised = min(budget * _TRUNCATION_HEADROOM, _MAX_RETRY_TOKENS)
-        logger.warning(
-            "generator hit max_tokens=%d before finishing seed %s (reasoning models spend "
-            "budget thinking); retrying once with max_tokens=%d — raise "
-            "generation_params.max_tokens for reasoning models",
-            budget,
-            seed_id,
-            raised,
-        )
-        response = self._model.invoke(
-            [SystemMessage(content=sys), HumanMessage(content=human)],
-            **{**gen_params, "max_tokens": raised},
-        )
-        delta = self.usage.add_message(response) if self.usage is not None else None
-        return _parse_payload(message_text(response)), delta
 
-    def _reask(self, *, sys: str, human: str, prior: str, gen_params: dict):
-        """Re-ask once with the rejected reply in context; returns (payload, delta)."""
-        from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-
-        response = self._model.invoke(
-            [
-                SystemMessage(content=sys),
-                HumanMessage(content=human),
-                AIMessage(content=prior),
-                HumanMessage(content=GENERATION_JSON_CORRECTION),
-            ],
-            **gen_params,
-        )
-        delta = self.usage.add_message(response) if self.usage is not None else None
-        return _parse_payload(message_text(response)), delta
+def _with_headroom(params: dict, *, seed_id: str) -> dict:
+    """``params`` with more completion budget, for a reply the token limit cut off."""
+    budget = int(params.get("max_tokens") or _DEFAULT_MAX_TOKENS)
+    raised = min(budget * _TRUNCATION_HEADROOM, _MAX_RETRY_TOKENS)
+    logger.warning(
+        "generator hit max_tokens=%d before finishing seed %s (reasoning models spend "
+        "budget thinking); retrying once with max_tokens=%d — raise "
+        "generation_params.max_tokens for reasoning models",
+        budget,
+        seed_id,
+        raised,
+    )
+    return {**params, "max_tokens": raised}
 
 
 def _reply_schema(spec: JobSpec, *, grounded: bool) -> dict:
@@ -354,25 +289,17 @@ def _invoke_params(generation_params: dict) -> dict:
 
 
 def _parse_payload(text: str) -> dict | None:
-    try:
-        return json.loads(text)
-    except (json.JSONDecodeError, TypeError):
-        pass
-    m = _JSON_RE.search(text or "")
-    if not m:
+    """The JSON object in a reply, with or without text around it."""
+    if not (found := _JSON_RE.search(text)):
         return None
     try:
-        obj = json.loads(m.group(0))
-        return obj if isinstance(obj, dict) else None
+        return json.loads(found.group(0))
     except json.JSONDecodeError:
         return None
 
 
 def _opt_str(value) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    return text or None
+    return None if value is None else str(value).strip() or None
 
 
 def build_generator(spec: JobSpec, *, usage: UsageTracker | None = None) -> Generator:
@@ -415,13 +342,13 @@ def _configured_generator_models(spec: JobSpec) -> list[str]:
     """Deployment ladder (``ADH_GENERATOR_MODELS``) first, else the spec's own."""
     from adh.settings import GENERATOR_MODELS_ENV, get_settings
 
-    env_ids = list(get_settings().generator_models)
-    if env_ids:
-        logger.warning(
-            "generator ladder overridden by %s=%s (spec configured %s)",
-            GENERATOR_MODELS_ENV,
-            ",".join(env_ids),
-            list(spec.generator_models or []),
-        )
-        return env_ids
-    return list(spec.generator_models or [])
+    configured = list(spec.generator_models or [])
+    if not (override := list(get_settings().generator_models)):
+        return configured
+    logger.warning(
+        "generator ladder overridden by %s=%s (spec configured %s)",
+        GENERATOR_MODELS_ENV,
+        ",".join(override),
+        configured,
+    )
+    return override
