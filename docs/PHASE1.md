@@ -47,7 +47,7 @@ uv pip install -e '.[all]'   # + Crawl4AI, deepagents, huggingface_hub adapters
 | Criterion | Implementation | Test |
 |---|---|---|
 | Given only a goal (no sources), discover + rank | `SourceDiscoveryAgent.discover` | `test_discovery.py::test_reuse_first_prefers_datasets` |
-| Reuse > crawl > synthesize routing | `agent._route_aspect` | `test_web_fallback_when_no_dataset`, `test_synthesis_when_no_external_source` |
+| Reuse > crawl > synthesize routing | `SourceDiscoveryAgent._research` | `test_web_fallback_when_no_dataset`, `test_synthesis_when_no_external_source` |
 | Approval gate (default ON) | `discovery/approval.py` + CLI prompt | `test_auto_approver_approves_all`, `test_cli.py::test_interactive_decision_*` |
 | Fetch via the right channel → provenance corpus | `channels/` + `corpus/offload` | `test_channels.py`, `test_orchestration.py::test_engine_a_end_to_end` |
 | Synthesis hand-off (no corpus) | `channels/synthesis.py` | `test_engine_a_synthesis_only` |
