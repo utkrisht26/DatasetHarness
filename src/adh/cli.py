@@ -62,6 +62,7 @@ from adh.settings import (
     DISCOVERY_MODEL_ENV,
     LOCAL_JUDGES,
     LOCAL_WRITER,
+    SERVICE_API_KEY_ENV,
     get_settings,
     load_dotenv_file,
     use_local_models,
@@ -453,7 +454,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         import uvicorn
 
         from adh.service.app import create_app
-        from adh.service.security import API_KEY_ENV, is_loopback_host
+        from adh.service.security import is_loopback_host
     except ImportError as exc:  # pragma: no cover - needs the serve extra
         print(
             f"[adh] service needs the serve extra: pip install 'adh[serve]' ({exc})",
@@ -469,7 +470,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         and not getattr(args, "allow_unauthenticated", False)
     ):
         print(
-            f"[adh] refusing unauthenticated service on {args.host!r}; set {API_KEY_ENV} "
+            f"[adh] refusing unauthenticated service on {args.host!r}; set {SERVICE_API_KEY_ENV} "
             "or pass --allow-unauthenticated to acknowledge the risk",
             file=sys.stderr,
         )

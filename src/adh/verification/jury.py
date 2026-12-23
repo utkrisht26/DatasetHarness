@@ -45,7 +45,6 @@ from adh.llm import (
     is_refused_request,
 )
 from adh.llm.prompts import (
-    JUDGE_DEFAULT_RUBRIC,
     JUDGE_BELONGS,
     JUDGE_OWN_ANSWER,
     JUDGE_REPEATS,
@@ -61,7 +60,6 @@ from adh.llm.structured import message_text, schema_kwargs
 logger = logging.getLogger(__name__)
 
 DEFAULT_DIMENSIONS = ("helpfulness", "correctness", "clarity")
-DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
 # Not after "M." or "St.", and not where the text goes on in lower case or with a figure.
 _SENTENCE_END_RE = re.compile(

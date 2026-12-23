@@ -174,8 +174,6 @@ class HeuristicGenerator:
 # --------------------------------------------------------------------- llm
 _JSON_RE = re.compile(r"\{.*\}", re.DOTALL)
 
-_CORRECTION = GENERATION_JSON_CORRECTION
-
 # A reasoning model can spend its whole completion budget thinking and return no
 # (or half-written) content (finish_reason "length"). Re-asking at the same budget
 # fails identically, so the single retry gets this many times the headroom (bounded).
@@ -312,7 +310,7 @@ class LlmGenerator:
                 SystemMessage(content=sys),
                 HumanMessage(content=human),
                 AIMessage(content=prior),
-                HumanMessage(content=_CORRECTION),
+                HumanMessage(content=GENERATION_JSON_CORRECTION),
             ],
             **gen_params,
         )

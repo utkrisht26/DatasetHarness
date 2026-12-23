@@ -30,7 +30,6 @@ from adh.llm.vision import UnreadableMediaError
 
 from .jury import (
     DEFAULT_DIMENSIONS,
-    DEFAULT_RUBRIC,
     HeuristicJudge,
     JudgePanel,
     accepts_argument,
@@ -57,7 +56,7 @@ class VerificationRouter:
     def __post_init__(self) -> None:
         self.judge = self.judge or HeuristicJudge()
         if not self.rubric:
-            self.rubric = self._load_rubric() or DEFAULT_RUBRIC
+            self.rubric = self._load_rubric()
         # Ask the judges for the dimensions the rubric defines, so every requested
         # score has a definition. Explicitly passed dimensions win.
         if self.dimensions == DEFAULT_DIMENSIONS:
@@ -191,12 +190,3 @@ class VerificationRouter:
             return path.read_text(encoding="utf-8")
         except OSError as exc:
             raise JobSpecError(f"judge_config.rubric_ref cannot be read: {path} ({exc})") from exc
-
-
-def build_router(
-    spec: JobSpec,
-    *,
-    verifier_hook: dict | None = None,
-    judge: JudgePanel | None = None,
-) -> VerificationRouter:
-    return VerificationRouter(spec=spec, verifier_hook=verifier_hook, judge=judge)

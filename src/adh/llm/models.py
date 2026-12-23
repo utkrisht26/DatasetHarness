@@ -37,38 +37,19 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-from adh.settings import (
-    DEFAULT_DISCOVERY_MODEL,
-    GENERATOR_MODELS_ENV as SETTINGS_GENERATOR_MODELS_ENV,
-    JUDGE_MODELS_ENV as SETTINGS_JUDGE_MODELS_ENV,
-    LLM_API_KEY_ENV,
-    LLM_BASE_URL_ENV,
-    env_model_list as settings_env_model_list,
-    get_settings,
-)
+from adh.settings import DEFAULT_DISCOVERY_MODEL, get_settings
 
 from .ollama import build_ollama_model, is_ollama_id
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from langchain_core.language_models.chat_models import BaseChatModel
 
-# Backward-compatible names; the canonical registry lives in ``adh.settings``.
-BASE_URL_ENV = LLM_BASE_URL_ENV
-API_KEY_ENV = LLM_API_KEY_ENV
-GENERATOR_MODELS_ENV = SETTINGS_GENERATOR_MODELS_ENV
-JUDGE_MODELS_ENV = SETTINGS_JUDGE_MODELS_ENV
-
-# Backward-compatible default for call sites that do not accept a settings object.
+# For call sites that do not accept a settings object.
 DEFAULT_CHAT_MODEL = DEFAULT_DISCOVERY_MODEL
 # Per-request ceiling. A stalled upstream response otherwise blocks a run forever
 # (rust-async-live-small hung 38 min); generous because a reasoning model can
 # legitimately think for minutes on a 32k-token completion.
 DEFAULT_REQUEST_TIMEOUT_S = 600.0
-
-
-def env_model_list(env_name: str) -> list[str]:
-    """Backward-compatible model-list accessor backed by central settings."""
-    return settings_env_model_list(env_name)
 
 
 def build_chat_model(model_id: str = DEFAULT_CHAT_MODEL, **kwargs: Any) -> "BaseChatModel":

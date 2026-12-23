@@ -322,12 +322,10 @@ def test_raising_on_result_does_not_wedge_job():
     assert [p.url for p in pages] == ["https://example.com/root"]
 
 
-def test_cancel_unknown_job_returns_false():
+def test_flushing_an_unknown_aspect_cancels_nothing():
     svc = _SyncFakeService({})
     router = CrawlRouter(svc, workers=2)
-    assert router.cancel("job-does-not-exist") is False
     assert router.flush_aspect("nope") == 0
-    assert router.flush() == 0
 
 
 # --------------------------------------------------------------------- service bridge integration

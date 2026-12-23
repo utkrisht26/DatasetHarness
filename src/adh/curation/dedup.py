@@ -5,7 +5,7 @@ member of a cluster is the representative; the rest are duplicates). ``minhash``
 MinHash + LSH banding (``datasketch`` when installed, a pure-Python MinHash fallback
 otherwise) at the job's ``jaccard`` threshold; ``exact`` clusters by normalized-text
 hash. Scope defaults to per-shard — global MinHash can delete higher-quality recurring
-content (RESEARCH §QC), so :func:`dedupe` warns when asked to run globally.
+content (RESEARCH §QC), so the job spec warns when asked for that.
 """
 
 from __future__ import annotations
@@ -84,7 +84,6 @@ class DedupIndex:
     def __init__(self, deduper: Deduper) -> None:
         self._d = deduper
         self._n = 0
-        self.n_distinct = 0
         self._exact_seen: dict[str, str] = {}
         self._lsh = None
         self._cluster_of: dict[int, str] = {}
@@ -105,7 +104,6 @@ class DedupIndex:
         else:
             assignment = self._add_pure(text)
         self._n += 1
-        self.n_distinct += not assignment.is_duplicate
         return assignment
 
     def _add_exact(self, text: str) -> DedupAssignment:
@@ -148,18 +146,3 @@ class DedupIndex:
 def _jaccard(a: frozenset[str], b: frozenset[str]) -> float:
     union = len(a | b)
     return len(a & b) / union if union else 0.0
-
-
-def dedupe(texts: list[str], *, policy) -> list[DedupAssignment]:
-    """Cluster ``texts`` per a contract ``DedupPolicy``; warn on global scope."""
-    if getattr(policy, "scope", "per-shard") == "global":
-        logger.warning(
-            "dedup scope='global' can delete higher-quality recurring content; "
-            "per-shard is recommended (RESEARCH §QC)"
-        )
-    deduper = Deduper(
-        method=getattr(policy, "method", "minhash"),
-        ngram=getattr(policy, "ngram", 5),
-        jaccard=getattr(policy, "jaccard", 0.8),
-    )
-    return deduper.cluster(texts)

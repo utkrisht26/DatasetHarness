@@ -18,7 +18,6 @@ from adh.curation import (
     assign_split,
     build_record,
     dead_letter_row,
-    dedupe,
 )
 from adh.curation.dedup import DedupAssignment
 from adh.generation import Candidate
@@ -77,7 +76,6 @@ def test_incremental_index_matches_batch_clustering(method):
     incremental = [index.add(t) for t in texts]
 
     assert incremental == deduper.cluster(texts)
-    assert index.n_distinct == sum(not a.is_duplicate for a in incremental)
 
 
 # Two answers with one Latin word in common, and the first once more with an ending changed.
@@ -106,14 +104,6 @@ def test_decontamination_reads_any_script(tmp_path):
 
     assert guard.is_contaminated(_ENGINE)
     assert not guard.is_contaminated(_TRUCK)
-
-
-def test_dedupe_helper_warns_on_global_scope(caplog):
-    from adh.contract import DedupPolicy
-
-    with caplog.at_level("WARNING"):
-        dedupe(["a b c d e", "x y z"], policy=DedupPolicy(scope="global"))
-    assert any("global" in r.message for r in caplog.records)
 
 
 # --------------------------------------------------------------------- split-aware dedup

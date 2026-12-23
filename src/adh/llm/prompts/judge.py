@@ -44,14 +44,6 @@ JUDGE_SYSTEM = (
 # Heading the rubric file is appended under. Placeholder: {rubric}.
 JUDGE_RUBRIC_SECTION = "\n\nRubric (dimension definitions for this dataset):\n{rubric}"
 
-# Previous default rubric text. Kept so callers that still pass it as the rubric do not
-# get it appended twice: JUDGE_SYSTEM already contains these rules.
-JUDGE_DEFAULT_RUBRIC = (
-    "Rate the response on each dimension from 0 (unusable) to 5 (excellent). "
-    "Judge only quality and correctness for the given input; do NOT reward length or "
-    "verbosity. A concise correct answer must score at least as high as a long one."
-)
-
 # Optional gold-answer block. Placeholder: {reference}.
 JUDGE_REFERENCE_BLOCK = "\n\n<reference>\n{reference}\n</reference>"
 
@@ -183,9 +175,7 @@ JUDGE_USER_RESPONSE_FIRST = (
 def render_judge_system(rubric: str = "") -> str:
     """Base judge rules, plus the rubric file's text when one is configured."""
     text = (rubric or "").strip()
-    if not text or text == JUDGE_DEFAULT_RUBRIC:
-        return JUDGE_SYSTEM
-    return JUDGE_SYSTEM + JUDGE_RUBRIC_SECTION.format(rubric=text)
+    return JUDGE_SYSTEM + (JUDGE_RUBRIC_SECTION.format(rubric=text) if text else "")
 
 
 def render_judge_prompt(

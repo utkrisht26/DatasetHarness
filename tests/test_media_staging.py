@@ -112,17 +112,3 @@ def test_sidecar_meta_written_and_read_back(tmp_path):
 
     sidecar = clip.path.with_name(clip.path.name + ".meta.json")
     assert json.loads(sidecar.read_text()) == meta
-    assert store.read_meta("job1", clip.sha256) == meta
-
-
-def test_read_meta_returns_empty_dict_when_missing(tmp_path):
-    assert _store(tmp_path).read_meta("jobX", "0" * 64) == {}
-
-
-def test_staged_bytes_roundtrip(tmp_path):
-    data = _blob()
-    store = _store(tmp_path)
-
-    clip = store.stage("job1", _write_src(tmp_path, data))
-
-    assert store.staged_bytes(clip) == data

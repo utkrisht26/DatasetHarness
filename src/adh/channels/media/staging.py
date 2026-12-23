@@ -104,16 +104,6 @@ class MediaStagingStore:
             sidecar.write_text(json.dumps(meta or {}, indent=2))
         return StagedClip(path=dest, sha256=sha, bytes=written)
 
-    def staged_bytes(self, clip: StagedClip) -> bytes:
-        return clip.path.read_bytes()
-
-    def read_meta(self, job_id: str, sha256: str) -> dict:
-        """The sidecar metadata for a staged clip, or ``{}`` when absent."""
-        sidecars = list((self.root / job_id).glob(f"{sha256}.*.meta.json"))
-        if not sidecars:
-            return {}
-        return json.loads(sidecars[0].read_text())
-
     def write_meta(self, clip: StagedClip, meta: dict) -> None:
         """Replace the sidecar of a clip that is already staged."""
         clip.path.with_name(f"{clip.path.name}.meta.json").write_text(json.dumps(meta, indent=2))

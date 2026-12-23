@@ -10,7 +10,6 @@ from adh.verification import (
     HeuristicJudge,
     QualityFilter,
     VerificationRouter,
-    build_router,
 )
 from adh.verification.jury import PanelResult
 
@@ -216,7 +215,7 @@ def test_tier1_without_hook_rejects():
 
 # --------------------------------------------------------------------- tier 2 (soft)
 def test_tier2_jury_keeps_good_answer():
-    router = build_router(_spec(tier=2), judge=HeuristicJudge())
+    router = VerificationRouter(_spec(tier=2), judge=HeuristicJudge())
     verdict = router.verify(_cand(tier=2))
     assert verdict.kept is True
     assert verdict.stage == "jury"
@@ -230,14 +229,14 @@ def test_tier2_jury_drops_low_scoring(monkeypatch):
         def evaluate(self, *, input, output, rubric, dimensions, reference=None):
             return PanelResult(scores={d: 1.0 for d in dimensions}, models=(self.model_id,))
 
-    router = build_router(_spec(tier=2), judge=HarshJudge())
+    router = VerificationRouter(_spec(tier=2), judge=HarshJudge())
     verdict = router.verify(_cand(tier=2))
     assert verdict.kept is False
     assert verdict.judge_scores == {"helpfulness": 1.0, "correctness": 1.0, "clarity": 1.0}
 
 
 def test_empty_input_rejected_before_jury():
-    router = build_router(_spec(tier=2), judge=HeuristicJudge())
+    router = VerificationRouter(_spec(tier=2), judge=HeuristicJudge())
     assert router.verify(_cand(tier=2, input="   ")).kept is False
 
 

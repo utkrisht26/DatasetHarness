@@ -8,7 +8,6 @@ from .approval import (
     Approver,
     AutoApprover,
     CallbackApprover,
-    ThresholdApprover,
     apply_decision,
     render_plan,
 )
@@ -49,7 +48,6 @@ __all__ = [
     "ApprovalDecision",
     "AutoApprover",
     "CallbackApprover",
-    "ThresholdApprover",
     "apply_decision",
     "render_plan",
     "is_junk_source",

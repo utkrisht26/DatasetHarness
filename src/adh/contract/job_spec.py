@@ -96,11 +96,6 @@ class Discovery(BaseModel):
             raise ValueError("discovery.channels must list at least one channel")
         return self
 
-    @property
-    def is_synthesis_only(self) -> bool:
-        """§0.3: channels == ['synthesis'] => no acquisition runs; corpus stays empty."""
-        return self.channels == [SourceChannel.SYNTHESIS]
-
 
 class JudgeConfig(BaseModel):
     """LLM-jury configuration. MUST be >=2 disjoint families for Tier 2/3 (PoLL)."""

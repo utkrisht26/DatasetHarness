@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from .jury import (
     DEFAULT_DIMENSIONS,
-    DEFAULT_RUBRIC,
     HeuristicJudge,
     JudgePanel,
     LlmJuryPanel,
@@ -18,7 +17,7 @@ from .models import (
     Verdict,
 )
 from .quality import QualityFilter, QualityResult
-from .router import VerificationRouter, build_router
+from .router import VerificationRouter
 
 __all__ = [
     "Verdict",
@@ -33,7 +32,5 @@ __all__ = [
     "PanelResult",
     "build_judge",
     "DEFAULT_DIMENSIONS",
-    "DEFAULT_RUBRIC",
     "VerificationRouter",
-    "build_router",
 ]

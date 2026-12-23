@@ -8,7 +8,8 @@ from fastapi.testclient import TestClient
 
 from adh import cli
 from adh.service.app import create_app
-from adh.service.security import API_KEY_ENV, is_loopback_host
+from adh.service.security import is_loopback_host
+from adh.settings import SERVICE_API_KEY_ENV
 
 
 class _CrawlService:
@@ -58,7 +59,7 @@ def test_bearer_token_protects_api_but_not_liveness() -> None:
 
 
 def test_api_key_can_come_from_environment(monkeypatch) -> None:
-    monkeypatch.setenv(API_KEY_ENV, "environment-secret")
+    monkeypatch.setenv(SERVICE_API_KEY_ENV, "environment-secret")
     with _client(api_key=None) as client:
         assert client.get("/api/runs").status_code == 401
         assert (
@@ -72,7 +73,7 @@ def test_api_key_can_come_from_environment(monkeypatch) -> None:
 def test_auth_can_be_disabled_explicitly_even_when_environment_has_key(
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv(API_KEY_ENV, "environment-secret")
+    monkeypatch.setenv(SERVICE_API_KEY_ENV, "environment-secret")
     with _client(api_key="") as client:
         assert client.get("/api/runs").status_code == 200
         assert client.get("/api/healthz").json()["auth_enabled"] is False
@@ -95,7 +96,7 @@ def test_loopback_host_detection_is_conservative() -> None:
 
 
 def test_cli_refuses_unauthenticated_non_loopback_bind(monkeypatch, tmp_path, capsys) -> None:
-    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    monkeypatch.delenv(SERVICE_API_KEY_ENV, raising=False)
     args = Namespace(
         host="0.0.0.0",
         port=8000,

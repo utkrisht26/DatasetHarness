@@ -18,6 +18,7 @@ from adh.generation import (
     build_generator,
     coverage_report,
 )
+from adh.llm.prompts import render_generation_prompt
 from adh.verifiers.code import run_pytest
 from adh.verifiers.math import check_equal
 
@@ -175,10 +176,10 @@ def _placeholder_llm_keys(monkeypatch):
 
 def test_build_generator_env_ladder_overrides_the_spec(monkeypatch):
     """ADH_GENERATOR_MODELS is the deployment-level redirect, Engine-A parity."""
-    import adh.llm as llm
+    from adh import settings
     from adh.generation.routing import RoutedGenerator
 
-    monkeypatch.setenv(llm.models.GENERATOR_MODELS_ENV, "openai:gen-a, anthropic:gen-b")
+    monkeypatch.setenv(settings.GENERATOR_MODELS_ENV, "openai:gen-a, anthropic:gen-b")
     _placeholder_llm_keys(monkeypatch)
 
     gen = build_generator(_spec(generator_models=["openai:gpt-4o-mini"]))
@@ -189,10 +190,10 @@ def test_build_generator_env_ladder_overrides_the_spec(monkeypatch):
 
 
 def test_build_generator_without_env_keeps_the_spec_ladder(monkeypatch):
-    import adh.llm as llm
+    from adh import settings
     from adh.generation.routing import RoutedGenerator
 
-    monkeypatch.delenv(llm.models.GENERATOR_MODELS_ENV, raising=False)
+    monkeypatch.delenv(settings.GENERATOR_MODELS_ENV, raising=False)
     _placeholder_llm_keys(monkeypatch)
 
     gen = build_generator(_spec(generator_models=["openai:gpt-4o-mini"]))
@@ -203,10 +204,10 @@ def test_build_generator_without_env_keeps_the_spec_ladder(monkeypatch):
 
 def test_build_generator_env_override_beats_empty_spec_too(monkeypatch):
     """A deployment ladder applies even where a spec configures none (heuristic today)."""
-    import adh.llm as llm
+    from adh import settings
     from adh.generation.routing import RoutedGenerator
 
-    monkeypatch.setenv(llm.models.GENERATOR_MODELS_ENV, "openai:gen-a")
+    monkeypatch.setenv(settings.GENERATOR_MODELS_ENV, "openai:gen-a")
     _placeholder_llm_keys(monkeypatch)
 
     assert isinstance(build_generator(_spec()), RoutedGenerator)
@@ -405,9 +406,7 @@ def test_llm_generator_honors_skip_for_off_topic_context(caplog):
 
 
 def test_grounded_prompt_demands_standalone_records_and_offers_skip():
-    from adh.generation.prompts import generation_prompt
-
-    prompt = generation_prompt(_one_seed(), _spec(tier=2), grounding="Tokio steals tasks.")
+    prompt = render_generation_prompt(_one_seed(), _spec(tier=2), grounding="Tokio steals tasks.")
     assert "standalone" in prompt
     assert '"skip"' in prompt
     # the old wording made the context the *subject* of the record
@@ -416,11 +415,9 @@ def test_grounded_prompt_demands_standalone_records_and_offers_skip():
 
 def test_a_grounded_prompt_lets_the_passage_pick_the_subject():
     """Given the topic's keywords, a small model asked every passage the same general question."""
-    from adh.generation.prompts import generation_prompt
-
     seed = replace(_one_seed(), keywords=("kw-one", "kw-two"), avoid=("How long is it?",))
-    grounded = generation_prompt(seed, _spec(tier=2), grounding="Tokio steals tasks.")
-    from_memory = generation_prompt(seed, _spec(tier=2))
+    grounded = render_generation_prompt(seed, _spec(tier=2), grounding="Tokio steals tasks.")
+    from_memory = render_generation_prompt(seed, _spec(tier=2))
 
     assert "kw-one" not in grounded and "kw-one" in from_memory
     assert "write only what you are certain of" in from_memory
@@ -442,9 +439,8 @@ def test_a_grounded_prompt_lets_the_passage_pick_the_subject():
 def test_a_grounded_answer_starts_with_the_facts_it_is_made_of(tier, grounding, copies):
     """Otherwise a small model fills it up with what the passage does not say."""
     from adh.generation.generator import _reply_schema
-    from adh.generation.prompts import generation_prompt
 
-    prompt = generation_prompt(_one_seed(), _spec(tier=tier), grounding=grounding)
+    prompt = render_generation_prompt(_one_seed(), _spec(tier=tier), grounding=grounding)
     schema = _reply_schema(_spec(tier=tier), grounded=bool(grounding))
     record = schema["anyOf"][0] if grounding else schema
 

@@ -64,7 +64,7 @@ Run the offline end-to-end demo: `uv run python examples/demo_offline.py`.
 - **Phase 0 §0.8 open decisions** — adopted the recommended options: `input`/`output`
   payload (not `messages[]`); per-record provenance columns **+** a `lineage.json`
   PROV export (no MLMD yet); `unknown`-license sources are **quarantined**
-  (`license_ok=False`, heavily down-ranked, never auto-approved by `ThresholdApprover`).
+  (`license_ok=False`, heavily down-ranked).
 - **MCP transport mismatch** (RESEARCH §APIs flagged it): Crawl4AI's official server is
   **SSE/WS**, while `langchain-mcp-adapters` prefers `streamable_http`. **Decision for
   Phase 1:** the `web` channel talks to Crawl4AI **directly** via `AsyncWebCrawler`

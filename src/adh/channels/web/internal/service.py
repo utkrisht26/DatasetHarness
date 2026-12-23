@@ -282,11 +282,6 @@ class CrawlService:
             return crawler
 
     @property
-    def browser_missing(self) -> bool:
-        """True while the Playwright browser is known to be missing."""
-        return self._browser_missing_since is not None
-
-    @property
     def fallback_reason(self) -> str | None:
         """Plain-words note for callers while pages are fetched without a browser."""
         if self._browser_missing_since is None:

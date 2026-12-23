@@ -16,8 +16,8 @@ Control surface (doc §2.3):
 * **Queue Flush (primary):** the per-page ``on_result`` hook is the saturation stop —
   when the agent's coverage map says "saturated", the hook returns ``False`` and the
   router drains the remaining frontier *without* crawling it.
-* **Per-job cancellation (optional):** :meth:`cancel` / :meth:`flush_aspect` set a job's
-  cancel flag from any thread, killing its pending frontier by id / aspect.
+* **Cancellation (optional):** :meth:`flush_aspect` sets the cancel flag of every job
+  serving an aspect, from any thread, killing its pending frontier.
 
 It runs its coordinator coroutine on the *service's* event loop (one loop, one browser,
 one semaphore) via ``service.run_coroutine`` — never its own.
@@ -100,7 +100,7 @@ class CrawlRouter:
         self._workers = max(1, workers)
         self._max_depth = max(0, max_depth)
         self._jobs: dict[str, _JobHandle] = {}
-        self._jobs_lock = threading.Lock()  # cancel() may be called cross-thread
+        self._jobs_lock = threading.Lock()  # flush_aspect() may be called cross-thread
         self._counter = 0
 
     # ------------------------------------------------------------------ sync API
@@ -139,15 +139,6 @@ class CrawlRouter:
         return future.result(timeout=timeout)
 
     # ------------------------------------------------------------------ control API
-    def cancel(self, job_id: str) -> bool:
-        """Cancel a job's pending frontier by id. Returns False if unknown/done."""
-        with self._jobs_lock:
-            handle = self._jobs.get(job_id)
-            if handle is None:
-                return False
-            handle.cancelled = True
-            return True
-
     def flush_aspect(self, aspect_id: str) -> int:
         """Cancel every in-flight job serving ``aspect_id``. Returns how many."""
         with self._jobs_lock:
@@ -155,14 +146,6 @@ class CrawlRouter:
             for h in matched:
                 h.cancelled = True
         return len(matched)
-
-    def flush(self) -> int:
-        """Cancel all in-flight jobs (hard stop). Returns how many."""
-        with self._jobs_lock:
-            handles = list(self._jobs.values())
-            for h in handles:
-                h.cancelled = True
-        return len(handles)
 
     # ------------------------------------------------------------------ async core
     async def _run_job(

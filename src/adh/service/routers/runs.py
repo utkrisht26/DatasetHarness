@@ -40,7 +40,7 @@ from adh.discovery import ApprovalDecision, AutoApprover, DiscoveryAgent, FetchP
 from adh.generation import Generator
 from adh.llm import UsageTracker
 from adh.orchestration import RunRecord, RunStatus, RunStore, plan_run, resume_run, run_engine_b
-from adh.orchestration.run_store import RUN_ID_PATTERN, TERMINAL_STATUSES
+from adh.orchestration.run_store import RUN_ID_PATTERN
 from adh.orchestration.state import load_state, save_state
 from adh.verification import JudgePanel
 
@@ -117,7 +117,7 @@ class RunsService:
         record = self.store.get(run_id)
         if record is None:
             raise KeyError(run_id)
-        if record.status not in TERMINAL_STATUSES:
+        if not record.is_terminal:
             raise RunConflictError(
                 f"run {run_id!r} is {record.status.value!r}; only a finished "
                 "(terminal) run can be restarted"

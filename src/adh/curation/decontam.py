@@ -17,9 +17,7 @@ Two detection layers:
   sets near-identical. Below :data:`MIN_FUZZY_TOKENS` there is too little signal for
   reliable fuzzy matching, so only the exact index decides.
 
-Thresholds come from ``spec.dedup_policy`` when built via :meth:`from_spec`
-(``jaccard`` and ``ngram`` double as the paraphrase-gate knobs), else the documented
-:data:`DEFAULT_PARAPHRASE_*` defaults apply.
+The thresholds default to the documented :data:`DEFAULT_PARAPHRASE_*` values.
 """
 
 from __future__ import annotations
@@ -95,32 +93,6 @@ class Decontaminator:
             for text in _iter_texts(p):
                 d.add(text)
         return d
-
-    @classmethod
-    def from_spec(cls, spec, *, base_dir: Path | None = None) -> "Decontaminator":
-        """Build from a JobSpec; thresholds come from ``spec.dedup_policy``.
-
-        ``dedup_policy.jaccard`` becomes the token-set Jaccard threshold and
-        ``dedup_policy.ngram`` the containment gram size; fields absent on the
-        policy (or no policy at all) fall back to the documented module defaults.
-        The exact-match index keeps its own conservative default (13-grams).
-        """
-        policy = getattr(spec, "dedup_policy", None)
-        return cls.from_paths(
-            list(getattr(spec, "decontaminate_against", None) or []),
-            ngram=13,
-            base_dir=base_dir,
-            paraphrase_jaccard=(
-                float(getattr(policy, "jaccard", DEFAULT_PARAPHRASE_JACCARD))
-                if policy is not None
-                else DEFAULT_PARAPHRASE_JACCARD
-            ),
-            paraphrase_ngram=(
-                int(getattr(policy, "ngram", DEFAULT_PARAPHRASE_NGRAM))
-                if policy is not None
-                else DEFAULT_PARAPHRASE_NGRAM
-            ),
-        )
 
     def add(self, text: str) -> None:
         """Ingest one held-out span into both the exact index and the fuzzy refs."""
