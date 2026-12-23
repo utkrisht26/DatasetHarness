@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from itertools import takewhile
 from typing import Protocol, runtime_checkable
 
-from adh.contract import is_media_modality
+from adh.contract import JobSpec, is_media_modality
 from adh.llm import (
     ModelUnavailableError,
     Outage,
@@ -89,9 +89,9 @@ ACCURACY_DIMENSIONS = frozenset({"accuracy", "correctness", "factuality", "truth
 ACCURACY_FLOOR = 4.0
 _OWN_ANSWER_TOKENS = 250
 _SHORT_TOKENS = 80
-_CALL_ATTEMPTS = 3
 _REPLY_ATTEMPTS = 2
-_RETRY_BACKOFF_SECONDS = (1.0, 4.0)
+_RETRY_BACKOFF_SECONDS = (1.0, 4.0)  # one wait before each retry
+_CALL_ATTEMPTS = len(_RETRY_BACKOFF_SECONDS) + 1
 _sleep = time.sleep  # indirection so tests can fast-forward the backoff
 
 
@@ -349,24 +349,8 @@ class LlmJuryPanel:
 
     def _says(self, source: str, statement: str) -> bool:
         """Whether the last judge finds nothing in ``statement`` that ``source`` does not say."""
-        from langchain_core.messages import HumanMessage
-
-        model_id, model = list(self._judges.items())[-1]
         prompt = JUDGE_MISSING.format(source=source, statement=statement)
-        try:
-            reply = self._call(
-                model_id,
-                model,
-                [HumanMessage(content=prompt)],
-                schema=_MISSING_SCHEMA,
-                max_tokens=_MAX_TOKENS,
-            )
-        except ModelUnavailableError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the objection stands
-            logger.warning("judge %s did not look at a statement again: %s", model_id, exc)
-            return False
-        return _verdict(_first_object(message_text(reply)) or {}) == "right"
+        return _verdict(self._ask(self.models[-1], prompt, _MISSING_SCHEMA)) == "right"
 
     def _found_in(self, source: str, statements: list[str]) -> set[int] | None:
         """The positions of the statements that the source makes; ``None`` without an answer.
@@ -375,26 +359,10 @@ class LlmJuryPanel:
         qwen3-vl:4b let none of ten invented ones through and found five of seven true ones;
         gemma3:4b let two invented ones of seven through.
         """
-        from langchain_core.messages import HumanMessage
-
-        model_id, model = list(self._judges.items())[-1]
         prompt = JUDGE_SENTENCES.format(
             source=source, statements="\n".join(f"{n}. {s}" for n, s in enumerate(statements, 1))
         )
-        try:
-            reply = self._call(
-                model_id,
-                model,
-                [HumanMessage(content=prompt)],
-                schema=_sentences_schema(len(statements)),
-                max_tokens=_MAX_TOKENS,
-            )
-        except ModelUnavailableError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - unanswered
-            logger.warning("judge %s did not look up statements: %s", model_id, exc)
-            return None
-        checks = _checks(_first_object(message_text(reply)) or {})
+        checks = _checks(self._ask(self.models[-1], prompt, _sentences_schema(len(statements))))
         found = set()
         for check in checks:
             n = check.get("n")
@@ -410,7 +378,7 @@ class LlmJuryPanel:
         """
         prompt = JUDGE_BELONGS.format(dataset=dataset, question=question)
         for model_id in self._judges:
-            said = self._short_answer(model_id, prompt, _BELONGS_SCHEMA)
+            said = self._ask(model_id, prompt, _BELONGS_SCHEMA, max_tokens=_SHORT_TOKENS)
             if str(said.get("belongs")).strip().lower() == "no":
                 return f"{model_id}: off topic, about {said.get('about') or 'something else'}"
         return None
@@ -426,14 +394,17 @@ class LlmJuryPanel:
         model_id = self.models[-1]
         listed = "\n".join(f"{n}. {text}" for n, text in enumerate(earlier, 1))
         prompt = JUDGE_REPEATS.format(earlier=listed, question=question)
-        said = self._short_answer(model_id, prompt, _repeats_schema(len(earlier)))
+        schema = _repeats_schema(len(earlier))
+        said = self._ask(model_id, prompt, schema, max_tokens=_SHORT_TOKENS)
         n = said.get("same_as")
         if isinstance(n, int) and 1 <= n <= len(earlier):
             return f'{model_id}: asks the same as "{earlier[n - 1]}"'
         return None
 
-    def _short_answer(self, model_id: str, prompt: str, schema: dict) -> dict:
-        """One judge's reply to a question about a question; empty if it cannot be read."""
+    def _ask(
+        self, model_id: str, prompt: str, schema: dict, *, max_tokens: int = _MAX_TOKENS
+    ) -> dict:
+        """The object one judge replies with to a side question; empty if it cannot be read."""
         from langchain_core.messages import HumanMessage
 
         try:
@@ -442,12 +413,12 @@ class LlmJuryPanel:
                 self._judges[model_id],
                 [HumanMessage(content=prompt)],
                 schema=schema,
-                max_tokens=_SHORT_TOKENS,
+                max_tokens=max_tokens,
             )
         except ModelUnavailableError:
             raise
         except Exception as exc:  # noqa: BLE001 - as in evaluate, a flaky judge is passed over
-            logger.warning("judge %s did not answer about a question: %s", model_id, exc)
+            logger.warning("judge %s did not answer a side question: %s", model_id, exc)
             return {}
         return _first_object(message_text(reply)) or {}
 
@@ -479,7 +450,7 @@ class LlmJuryPanel:
                     raise
                 if unavailable.kind is Outage.PERMANENT or attempt == _CALL_ATTEMPTS - 1:
                     raise unavailable from exc
-                _sleep(_RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)])
+                _sleep(_RETRY_BACKOFF_SECONDS[attempt])
         if self.usage is not None:
             self.usage.add_message(response)
         return response
@@ -744,11 +715,7 @@ class SwapConsistencyPanel:
             kwargs["output"] = shortened
         if not passes[0].objections and accepts_argument(self.inner.evaluate, "response_first"):
             passes.append(self.inner.evaluate(**kwargs, response_first=True))
-        models: list[str] = []
-        for p in passes:
-            for m in p.models:
-                if m not in models:
-                    models.append(m)
+        models = tuple(dict.fromkeys(m for p in passes for m in p.models))
         scored = [p for p in passes if p.models]
         if not scored:
             return PanelResult(scores={d: 0.0 for d in dimensions}, models=())
@@ -756,9 +723,7 @@ class SwapConsistencyPanel:
             d: round(sum(p.scores.get(d, 0.0) for p in scored) / len(scored), 3) for d in dimensions
         }
         objections = tuple(dict.fromkeys(o for p in scored for o in p.objections))
-        return PanelResult(
-            scores=mean, models=tuple(models), objections=objections, shortened=shortened
-        )
+        return PanelResult(scores=mean, models=models, objections=objections, shortened=shortened)
 
 
 def accepts_argument(function, name: str) -> bool:
@@ -806,7 +771,7 @@ def _parse_reply(text: str, dimensions: tuple[str, ...]) -> tuple[dict[str, floa
     return None
 
 
-def build_judge(spec, *, usage: UsageTracker | None = None) -> JudgePanel:
+def build_judge(spec: JobSpec, *, usage: UsageTracker | None = None) -> JudgePanel:
     """The panel a job's configuration asks for; the heuristic only when it asks for none.
 
     Model selection is configuration, not code (Engine-A parity): the
@@ -819,7 +784,7 @@ def build_judge(spec, *, usage: UsageTracker | None = None) -> JudgePanel:
     live panel in :class:`SwapConsistencyPanel`. Captions are checked against one picture,
     so there is no input/response order to swap.
     """
-    cfg = getattr(spec, "judge_config", None)
+    cfg = spec.judge_config
     models = _configured_judge_models(cfg)
     if not models:
         return HeuristicJudge()
@@ -829,8 +794,7 @@ def build_judge(spec, *, usage: UsageTracker | None = None) -> JudgePanel:
         raise ModelUnavailableError(
             f"cannot build the judge panel {list(models)}: {exc}", kind=Outage.PERMANENT
         ) from exc
-    swap = bool(getattr(cfg, "position_swap", False)) if cfg is not None else False
-    if swap and not is_media_modality(getattr(spec, "modality", "text")):
+    if cfg is not None and cfg.position_swap and not is_media_modality(spec.modality):
         return SwapConsistencyPanel(panel)
     return panel
 
@@ -840,9 +804,10 @@ def _configured_judge_models(cfg) -> tuple[str, ...]:
     from adh.contract.families import distinct_families
     from adh.settings import JUDGE_MODELS_ENV, get_settings
 
-    env_ids = list(get_settings().judge_models)
+    configured = tuple(cfg.models) if cfg else ()
+    env_ids = get_settings().judge_models
     if not env_ids:
-        return tuple(cfg.models) if cfg and cfg.models else ()
+        return configured
     families = distinct_families(env_ids)
     if len(families) < 2:
         logger.warning(
@@ -855,6 +820,6 @@ def _configured_judge_models(cfg) -> tuple[str, ...]:
         "judge panel overridden by %s=%s (spec configured %s)",
         JUDGE_MODELS_ENV,
         ",".join(env_ids),
-        list(cfg.models) if cfg and cfg.models else [],
+        list(configured),
     )
-    return tuple(env_ids)
+    return env_ids

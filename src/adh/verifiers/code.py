@@ -32,6 +32,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from contextlib import suppress
 from pathlib import Path
 
 from adh.contract import VerifierResult
@@ -80,28 +81,17 @@ socket.gethostbyaddr = _adh_network_blocked
 
 def _rlimits(cpu_seconds: int, mem_mb: int, max_file_mb: int):
     """POSIX ``preexec_fn`` capping CPU time, address space, and written-file size."""
-    try:
-        import resource
-    except ImportError:  # pragma: no cover - non-POSIX
-        return None
+    import resource
+
+    limits = [(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))]
+    for limit, mb in ((resource.RLIMIT_AS, mem_mb), (resource.RLIMIT_FSIZE, max_file_mb)):
+        if mb > 0:
+            limits.append((limit, (mb * 1024 * 1024, mb * 1024 * 1024)))
 
     def _apply() -> None:
-        try:
-            resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))
-        except (ValueError, OSError):  # pragma: no cover - platform dependent
-            pass
-        if mem_mb > 0:
-            n = mem_mb * 1024 * 1024
-            try:
-                resource.setrlimit(resource.RLIMIT_AS, (n, n))
-            except (ValueError, OSError):  # pragma: no cover - platform dependent
-                pass
-        if max_file_mb > 0:
-            n = max_file_mb * 1024 * 1024
-            try:
-                resource.setrlimit(resource.RLIMIT_FSIZE, (n, n))
-            except (ValueError, OSError):  # pragma: no cover - platform dependent
-                pass
+        for limit, bounds in limits:
+            with suppress(ValueError, OSError):  # not every platform enforces each one
+                resource.setrlimit(limit, bounds)
 
     return _apply
 
@@ -115,10 +105,13 @@ def _sandbox_env(tmp_dir: Path, *, allow_network: bool) -> dict[str, str]:
     and startup cost the oracle does not need. Candidate tests are plain
     asserts against ``solution.py``.
     """
-    env = {"PATH": os.environ.get("PATH", ""), "PYTHONHASHSEED": "0"}
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "PYTHONHASHSEED": "0",
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+    }
     if not allow_network:
         env["PYTHONPATH"] = str(tmp_dir)  # sitecustomize.py lives here
-    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
     return env
 
 
@@ -130,7 +123,7 @@ def _kill_group(proc: subprocess.Popen) -> None:
     """
     try:
         os.killpg(proc.pid, signal.SIGKILL)
-    except (ProcessLookupError, PermissionError, OSError):  # pragma: no cover - already gone
+    except OSError:  # pragma: no cover - already gone
         proc.kill()
 
 
@@ -147,28 +140,13 @@ def run_pytest(request: VerifierRequest, config: dict) -> VerifierResult:
     if not tests:
         return VerifierResult(passed=False, detail="no unit tests supplied for code verification")
 
-    timeout_s = float(config.get("timeout_s", _DEFAULT_TIMEOUT_S))
-    mem_mb = int(config.get("mem_mb", _DEFAULT_MEM_MB))
-    max_file_mb = int(config.get("max_file_mb", _DEFAULT_MAX_FILE_MB))
-    allow_network = bool(config.get("allow_network", False))
-
-    with tempfile.TemporaryDirectory(prefix="adh-verify-") as tmp:
-        d = Path(tmp)
-        (d / "solution.py").write_text(request.output, encoding="utf-8")
-        (d / "test_candidate.py").write_text(
-            "from solution import *  # noqa: F401,F403\n\n" + str(tests), encoding="utf-8"
-        )
-        if not allow_network:
-            (d / "sitecustomize.py").write_text(_SITECUSTOMIZE, encoding="utf-8")
-        cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "test_candidate.py"]
-        return _run(
-            cmd,
-            cwd=d,
-            timeout_s=timeout_s,
-            mem_mb=mem_mb,
-            max_file_mb=max_file_mb,
-            env=_sandbox_env(d, allow_network=allow_network),
-        )
+    files = {
+        "solution.py": request.output,
+        "test_candidate.py": f"from solution import *  # noqa: F401,F403\n\n{tests}",
+    }
+    return _run(
+        ["-m", "pytest", "-q", "-p", "no:cacheprovider", "test_candidate.py"], files, config
+    )
 
 
 def run_script(request: VerifierRequest, config: dict) -> VerifierResult:
@@ -177,53 +155,41 @@ def run_script(request: VerifierRequest, config: dict) -> VerifierResult:
     Passes iff the script exits 0 (use for assert-style checks with no pytest dep).
     Config keys are the same as :func:`run_pytest`.
     """
-    tests = request.oracle("tests") or ""
-    timeout_s = float(config.get("timeout_s", _DEFAULT_TIMEOUT_S))
-    mem_mb = int(config.get("mem_mb", _DEFAULT_MEM_MB))
-    max_file_mb = int(config.get("max_file_mb", _DEFAULT_MAX_FILE_MB))
-    allow_network = bool(config.get("allow_network", False))
+    script = f"{request.output}\n\n{request.oracle('tests') or ''}\n"
+    return _run(["candidate.py"], {"candidate.py": script}, config)
 
+
+def _run(args: list[str], files: dict[str, str], config: dict) -> VerifierResult:
+    """Run this Python with ``args`` in a fresh sandbox directory holding ``files``."""
+    timeout_s = float(config.get("timeout_s", _DEFAULT_TIMEOUT_S))
+    allow_network = bool(config.get("allow_network", False))
+    if not allow_network:
+        files = {**files, "sitecustomize.py": _SITECUSTOMIZE}
     with tempfile.TemporaryDirectory(prefix="adh-verify-") as tmp:
-        d = Path(tmp)
-        script = f"{request.output}\n\n{tests}\n"
-        (d / "candidate.py").write_text(script, encoding="utf-8")
-        if not allow_network:
-            (d / "sitecustomize.py").write_text(_SITECUSTOMIZE, encoding="utf-8")
-        return _run(
-            [sys.executable, "candidate.py"],
-            cwd=d,
+        for name, text in files.items():
+            Path(tmp, name).write_text(text, encoding="utf-8")
+        limits: dict = {}
+        if os.name == "posix":
+            limits["preexec_fn"] = _rlimits(
+                cpu_seconds=max(1, int(timeout_s) + 1),
+                mem_mb=int(config.get("mem_mb", _DEFAULT_MEM_MB)),
+                max_file_mb=int(config.get("max_file_mb", _DEFAULT_MAX_FILE_MB)),
+            )
+            limits["process_group"] = 0  # own group so the timeout kill takes children too
+        return _finish(
+            [sys.executable, *args],
             timeout_s=timeout_s,
-            mem_mb=mem_mb,
-            max_file_mb=max_file_mb,
-            env=_sandbox_env(d, allow_network=allow_network),
+            cwd=tmp,
+            env=_sandbox_env(Path(tmp), allow_network=allow_network),
+            **limits,
         )
 
 
-def _run(
-    cmd: list[str],
-    *,
-    cwd: Path,
-    timeout_s: float,
-    mem_mb: int,
-    max_file_mb: int,
-    env: dict[str, str],
-) -> VerifierResult:
-    cpu_seconds = max(1, int(timeout_s) + 1)
-    kwargs: dict = {}
-    preexec = _rlimits(cpu_seconds, mem_mb, max_file_mb)
-    if preexec is not None:
-        kwargs["preexec_fn"] = preexec
-    if os.name == "posix":
-        kwargs["process_group"] = 0  # own group so the timeout kill takes children too
+def _finish(cmd: list[str], *, timeout_s: float, **options) -> VerifierResult:
+    """The verdict of one process: passed iff it exits 0 within ``timeout_s``."""
     try:
         proc = subprocess.Popen(
-            cmd,
-            cwd=str(cwd),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            env=env,
-            **kwargs,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **options
         )
     except OSError as exc:  # pragma: no cover - exec failure
         return VerifierResult(passed=False, detail=f"could not launch verifier subprocess: {exc}")
