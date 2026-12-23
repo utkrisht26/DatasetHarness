@@ -129,10 +129,9 @@ JUDGE_CHECK_SOURCE = (
 )
 
 # Sentences of a response, numbered, and nothing else to do. Placeholders: {source},
-# {statements}. It is asked twice. First about every sentence: the same model that let "Frontinus
-# mandated the construction of settling tanks" pass while it graded (the source says that they
-# were built) stopped it here, in a third of the time. Then about what a judge disputes, because
-# both 4B judges have called a statement wrong and quoted the very sentence that proves it.
+# {statements}. The same model that let "Frontinus mandated the construction of settling tanks"
+# pass while it graded (the source says that they were built) stopped it here, in a third of the
+# time. What is not found this way is looked at again, see JUDGE_MISSING.
 JUDGE_SENTENCES = (
     "<source>\n{source}\n</source>\n\n"
     "Does the SOURCE say what these statements say? Other words for the same thing are fine. A "
@@ -141,6 +140,21 @@ JUDGE_SENTENCES = (
     'copied, or "not in the source", and `verdict`: "right" if the SOURCE says all of it, else '
     '"wrong". Return ONLY a JSON object: '
     '{{"checks": [{{"n": 1, "fact": "...", "verdict": "right"}}]}}.'
+)
+
+# One statement that a judge disputes, and the few sentences of the source that are nearest to
+# it. Placeholders: {source}, {statement}. Both 4B judges have called a statement wrong and quoted
+# the very sentence that proves it. Of 33 sentences that real runs had thrown out, 11 were true;
+# asked JUDGE_SENTENCES again, qwen3-vl:4b found one of them, and asked this it found 9. It still
+# stopped 19 of the 22 invented ones (20 before), and 10 of 10 with swapped names or causes.
+JUDGE_MISSING = (
+    "<source>\n{source}\n</source>\n\n"
+    "Does the SOURCE say what this statement says? Other words for the same thing are fine. A "
+    "name, figure, date or cause that the SOURCE does not give is not.\n\n"
+    "Statement: {statement}\n\n"
+    'First write `missing`: what the statement says and the SOURCE does not, or "nothing". '
+    'Then `verdict`: "right" if nothing is missing, else "wrong". Return ONLY a JSON object: '
+    '{{"missing": "...", "verdict": "right"}}.'
 )
 
 # The reply when accuracy is not graded, as for stories, whose statements need not be true.

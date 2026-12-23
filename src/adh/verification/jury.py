@@ -27,8 +27,10 @@ from __future__ import annotations
 import inspect
 import json
 import logging
+import math
 import re
 import time
+from collections import Counter
 from collections.abc import Collection
 from dataclasses import dataclass, field
 from itertools import takewhile
@@ -47,6 +49,7 @@ from adh.llm.prompts import (
     JUDGE_BELONGS,
     JUDGE_OWN_ANSWER,
     JUDGE_REPEATS,
+    JUDGE_MISSING,
     JUDGE_SENTENCES,
     MAX_CHECKS,
     render_caption_check,
@@ -75,6 +78,9 @@ _QUOTE_WORD_RE = re.compile(r"[^\W\d_]{4,}")
 _NO_QUOTE = "not in the source"  # what the prompts ask for where there is nothing to copy
 _QUOTE_WINDOW = 100
 _QUOTE_SHARE = 0.6
+# The sentences of the source that a disputed statement is held against.
+_NEAREST = 5
+_NEAR_WORD_RE = re.compile(r"[^\W_]{3,}")
 _ANY_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
 _NUMBER_RE = re.compile(r"\d+(?:\.\d+)?(?!\d|st\b|nd\b|rd\b|th\b)")  # "1st" may be "first"
 _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
@@ -331,13 +337,38 @@ class LlmJuryPanel:
         return self._upheld(doubtful, source) if doubtful else {}
 
     def _upheld(self, disputed: dict[str, str], source: str) -> dict[str, str]:
-        """The objections that cannot be answered with words of the source."""
-        claims = list(disputed)
-        said = self._found_in(source, claims) or set()
-        if said:
-            found = [claims[n] for n in sorted(said)]
+        """The objections that still stand when the source is read closely at that point.
+
+        Each statement is looked at alone, with the few sentences of the source that are
+        nearest to it: next to an invented one, a small judge called true ones wrong as well,
+        and in a long passage it looked in the wrong place.
+        """
+        found = [claim for claim in disputed if self._says(_nearest(source, claim), claim)]
+        found = [claim for claim in found if _figures_in(source, claim)]
+        if found:
             logger.info("%s finds in the source after all: %s", self.models[-1], found)
-        return {c: disputed[c] for n, c in enumerate(claims) if n not in said}
+        return {claim: why for claim, why in disputed.items() if claim not in found}
+
+    def _says(self, source: str, statement: str) -> bool:
+        """Whether the last judge finds nothing in ``statement`` that ``source`` does not say."""
+        from langchain_core.messages import HumanMessage
+
+        model_id, model = list(self._judges.items())[-1]
+        prompt = JUDGE_MISSING.format(source=source, statement=statement)
+        try:
+            reply = self._call(
+                model_id,
+                model,
+                [HumanMessage(content=prompt)],
+                schema=_MISSING_SCHEMA,
+                max_tokens=_MAX_TOKENS,
+            )
+        except ModelUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the objection stands
+            logger.warning("judge %s did not look at a statement again: %s", model_id, exc)
+            return False
+        return _verdict(_first_object(message_text(reply)) or {}) == "right"
 
     def _found_in(self, source: str, statements: list[str]) -> set[int] | None:
         """The positions of the statements that the source makes; ``None`` without an answer.
@@ -482,6 +513,16 @@ _BELONGS_SCHEMA = {
     "additionalProperties": False,
 }
 
+_MISSING_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "missing": {"type": "string", "maxLength": 200},
+        "verdict": {"type": "string", "enum": ["right", "wrong"]},
+    },
+    "required": ["missing", "verdict"],
+    "additionalProperties": False,
+}
+
 _CHECKS_SCHEMA = {
     "type": "array",
     "minItems": 1,
@@ -598,7 +639,7 @@ def _backed_by(source: str, claim: str, quote: str) -> bool:
     """
     if quote.strip(" .\"'").lower().startswith(_NO_QUOTE):
         return False  # even if the text has the word "source" in it, as any on springs does
-    if not set(_numbers(f"{claim} {quote}")) <= set(_ANY_NUMBER_RE.findall(_plain(source))):
+    if not _figures_in(source, f"{claim} {quote}"):
         return False
     words = set(_QUOTE_WORD_RE.findall(_plain(quote)))
     if not words:
@@ -607,6 +648,26 @@ def _backed_by(source: str, claim: str, quote: str) -> bool:
     starts = range(0, len(text), _QUOTE_WINDOW // 4)
     best = max((len(words.intersection(text[i : i + _QUOTE_WINDOW])) for i in starts), default=0)
     return best / len(words) >= _QUOTE_SHARE
+
+
+def _figures_in(source: str, text: str) -> bool:
+    return set(_numbers(text)) <= set(_ANY_NUMBER_RE.findall(_plain(source)))
+
+
+def _nearest(source: str, statement: str) -> str:
+    """The few sentences of ``source`` with most in common with ``statement``, in their order.
+
+    Rare words count for more. Where no words can be compared, as in Chinese, it is all of it.
+    """
+    parts = [p for p in _SENTENCE_END_RE.split(source) if p and _NEAR_WORD_RE.search(p)]
+    words = [set(_NEAR_WORD_RE.findall(p.lower())) for p in parts]
+    seen_in = Counter(w for found in words for w in found)
+    wanted = set(_NEAR_WORD_RE.findall(statement.lower()))
+    shared = [sum(math.log(1 + len(parts) / seen_in[w]) for w in wanted & found) for found in words]
+    if len(parts) <= _NEAREST or not any(shared):
+        return source
+    best = sorted(range(len(parts)), key=lambda n: -shared[n])[:_NEAREST]
+    return "\n".join(parts[n].strip() for n in sorted(best))
 
 
 def _numbers(text: str) -> list[str]:

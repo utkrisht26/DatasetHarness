@@ -541,7 +541,7 @@ over a million, and an extravagant water supply had become a fundamental part of
 def test_support_that_the_source_does_not_contain_counts_as_none(monkeypatch, claim, quote):
     checks = [{"claim": claim, "fact": quote, "verdict": "right"}]
     judge = Scripted(
-        json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}), _answer(quote)
+        json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}), _again("all of it")
     )
 
     result = _ask(_panel(monkeypatch, a=judge), source=SOURCE)
@@ -572,7 +572,7 @@ def test_saying_that_there_is_no_quote_is_not_a_quote(monkeypatch):
     checks = [{"claim": "Nero built it", "fact": "Not in the source.", "verdict": "right"}]
     judge = Scripted(
         json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}),
-        _answer("not in the source"),
+        _again("all of it"),
     )
 
     result = _ask(_panel(monkeypatch, a=judge), source="Its source was a spring near Subiaco.")
@@ -616,8 +616,9 @@ def test_support_is_found_at_the_very_end_of_a_long_source(monkeypatch):
     assert result.objections == ()
 
 
-def _answer(fact: str, verdict: str = "right") -> str:
-    return json.dumps({"checks": [{"n": 1, "fact": fact, "verdict": verdict}]})
+def _again(missing: str = "nothing") -> str:
+    """The reply when one disputed statement is looked at again."""
+    return json.dumps({"missing": missing, "verdict": "right" if missing == "nothing" else "wrong"})
 
 
 def test_an_objection_falls_when_another_judge_finds_the_words(monkeypatch):
@@ -625,21 +626,21 @@ def test_an_objection_falls_when_another_judge_finds_the_words(monkeypatch):
     fine = {"claim": CLAIM, "fact": "reaches a height of 28.5m", "verdict": "right"}
     a = Scripted(DISPUTED)
     b = Scripted(
-        _answer("the bridge of Segovia reaches a height of 28.5m"),
+        _again(),
         json.dumps({"checks": [fine], "helpfulness": 5, "truthfulness": 5}),
     )
 
     result = _ask(_panel(monkeypatch, a=a, b=b), source=SOURCE)
 
     assert result.objections == () and result.models == ("a", "b")
-    assert f"1. {CLAIM}" in _prompts(b)[0]
+    assert f"Statement: {CLAIM}" in _prompts(b)[0]
 
 
-@pytest.mark.parametrize("on_second_thought, kept", [("right", True), ("wrong", False)])
+@pytest.mark.parametrize("on_second_thought, kept", [("nothing", True), ("the height", False)])
 def test_the_last_judge_reviews_its_own_objections_too(monkeypatch, on_second_thought, kept):
     fine = {"claim": CLAIM, "fact": "reaches a height of 28.5m", "verdict": "right"}
     a = Scripted(json.dumps({"checks": [fine], "helpfulness": 5, "truthfulness": 5}))
-    b = Scripted(DISPUTED, _answer("reaches a height of 28.5m", on_second_thought))
+    b = Scripted(DISPUTED, _again(on_second_thought))
 
     result = _ask(_panel(monkeypatch, a=a, b=b), source=SOURCE)
 
@@ -649,21 +650,52 @@ def test_the_last_judge_reviews_its_own_objections_too(monkeypatch, on_second_th
 @pytest.mark.parametrize(
     "second_opinion",
     [
-        _answer("the bridge of Segovia reaches a height of 28.5m", "wrong"),
-        _answer(
-            "The bridge of Segovia measures 28.5 m from its foundation"
-        ),  # not the source's words
-        _answer("not in the source"),
+        _again("that it is 28.5 m high"),
         "I agree with it.",
-        json.dumps({"checks": [{"n": 7, "fact": "a height of 28.5m", "verdict": "right"}]}),
+        json.dumps({"missing": "nothing"}),
+        json.dumps({"checks": [{"n": 1, "fact": "a height of 28.5m", "verdict": "right"}]}),
     ],
 )
-def test_an_objection_stands_without_words_from_the_source(monkeypatch, second_opinion):
+def test_an_objection_stands_unless_it_is_clearly_taken_back(monkeypatch, second_opinion):
     panel = _panel(monkeypatch, a=Scripted(DISPUTED), b=Scripted(second_opinion))
 
     [objection] = _ask(panel, source=SOURCE).objections
 
     assert CLAIM in objection
+
+
+def test_a_figure_that_the_source_does_not_give_is_not_in_it_after_all(monkeypatch):
+    panel = _panel(monkeypatch, a=Scripted(*[_again()] * 2))
+    said, not_said = "It used 20,400 blocks.", "It used 20,500 blocks."
+
+    assert panel._upheld({said: "a", not_said: "b"}, SOURCE) == {not_said: "b"}
+
+
+def test_each_disputed_statement_is_looked_at_alone_and_beside_what_is_nearest(monkeypatch):
+    """Next to an invented statement a true one was called wrong, and in a long passage as well."""
+    source = " ".join(
+        [
+            *(f"The city had a market in quarter {word}." for word in "abcdefgh"),
+            "The groma, a simple tool, was later displaced by the dioptra.",
+            *(f"The harbour had a tower on pier {word}." for word in "abcdefgh"),
+        ]
+    )
+    true, invented = "The dioptra took the place of the groma.", "Nero invented the harbour tower."
+    judge = Scripted(_again(), _again("that Nero did"))
+
+    left = _panel(monkeypatch, a=judge)._upheld({true: "a", invented: "b"}, source)
+
+    first, second = _prompts(judge)
+    assert left == {invented: "b"}
+    assert "displaced by the dioptra" in first and first.count(" had a ") == 4
+    assert invented not in first and true not in second
+
+
+@pytest.mark.parametrize("statement", ["渡槽把水引到城里。", "Something else entirely."])
+def test_with_nothing_to_compare_the_whole_source_is_shown(statement):
+    source = "\n".join(f"第{n}条渡槽很长。" for n in range(9))
+
+    assert jury._nearest(source, statement) == source
 
 
 HEIGHT = "The bridge of Segovia reaches a height of 28.5 m."
@@ -693,7 +725,7 @@ def test_a_sentence_the_source_does_not_say_ends_it_before_the_grading(monkeypat
     a = Scripted()
     b = Scripted(
         _looked_up(("used 20,400 blocks", "wrong"), ("reaches a height of 28.5m", "right")),
-        _answer("used 20,400 blocks", "wrong"),
+        _again("that Nero mandated it"),
     )
 
     result = _grade(_panel(monkeypatch, a=a, b=b), output=f"{BLOCKS} {HEIGHT}")
@@ -713,7 +745,7 @@ def test_an_ending_without_support_is_cut_and_the_rest_graded(monkeypatch):
             ("used 20,400 blocks", "right"),
             ("not in the source", "wrong"),
         ),
-        _answer("not in the source", "wrong"),
+        _again("that it showed the greatness of Rome"),
         *[json.dumps({"reasoning": "Clear.", **SCORES})] * 2,
     )
     panel = jury.SwapConsistencyPanel(_panel(monkeypatch, a=a, b=b))

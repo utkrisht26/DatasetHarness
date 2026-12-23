@@ -106,9 +106,14 @@ text and for images with captions, and never ships filler.
   quotes. The price is yield: of seven true answers it stopped two, both with some padding.
 - **Objections can be answered** (`_upheld`). Both judges also rejected true records, even while
   quoting the sentence that proves the claim. The last judge in `judge_config.models` therefore
-  looks at each disputed statement alone, and a statement stands if the words it quotes are in the
-  source. As that judge qwen3-vl:4b let none of ten invented statements through and cleared five
-  of seven true ones. gemma3:4b let two of seven through, so list the more careful judge last.
+  looks at each disputed statement again: alone, beside the five sentences of the source nearest
+  to it, and asked what the statement says that the source does not (`JUDGE_MISSING`). Figures that
+  are not in the source still count against it. Before, it was given all disputed statements at
+  once with the whole passage. Next to an invented one it then called true ones wrong too, and it
+  quoted from the wrong place. Of 55 sentences that five runs had thrown out, 11 were true and 22
+  invented (read by hand, the rest half and half). The old second look cleared 1 of the 11 and the
+  new one 9; they stopped 20 and 19 of the 22. A longer quote alone cleared 4. List the more
+  careful judge last: that is qwen3-vl:4b, not gemma3:4b.
 - **Every judge has to have judged.** One whose reply is unusable twice stops the record; one that
   cannot be asked leaves it for later. Before, the other one could approve a record alone.
 - **A question must belong in the dataset** (`LlmJuryPanel.off_topic`). A job on Roman aqueducts
