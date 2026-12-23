@@ -10,7 +10,7 @@ The contract's ``pii_policy`` (``redact`` | ``drop`` | ``allow``, default
 * ``allow`` — text ships unscanned (the spec author explicitly accepts it).
 
 Detection is Presidio-class NER, never bare regex: the production adapter wraps
-``presidio-analyzer``/``presidio-anonymizer`` as the lazy ``adh[pii]`` extra.
+``presidio-analyzer`` as the lazy ``adh[pii]`` extra.
 The posture is **fail-closed**: an *explicitly configured* drop/redact policy
 with the extra missing raises :class:`ConfigurationError` rather than shipping
 PII unenforced. Only the implicit contract default degrades loudly (warning +
@@ -91,14 +91,13 @@ class PIIRedactor(Protocol):
 
 
 def _import_presidio() -> None:
-    """Import the presidio extras, or raise ImportError naming how to get them."""
+    """Import the presidio extra, or raise ImportError naming how to get them."""
     try:
-        import presidio_anonymizer  # noqa: F401
         import presidio_analyzer  # noqa: F401
     except ImportError as exc:
         raise ImportError(
             "pii_policy enforcement requires the presidio extra "
-            "(pip install 'adh[pii]'): presidio-analyzer + presidio-anonymizer"
+            "(pip install 'adh[pii]'): presidio-analyzer"
         ) from exc
 
 

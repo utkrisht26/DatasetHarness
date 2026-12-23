@@ -256,7 +256,6 @@ def test_piiredactor_is_a_runtime_checkable_protocol():
 # --------------------------------------------------------------------- integration
 def test_presidio_redactor_integration_minimal():
     pytest.importorskip("presidio_analyzer")
-    pytest.importorskip("presidio_anonymizer")
     from adh.curation.pii import PresidioRedactor
 
     try:
@@ -274,7 +273,6 @@ def test_presidio_redactor_integration_minimal():
 
 def _presidio_redactor(**kw):
     pytest.importorskip("presidio_analyzer")
-    pytest.importorskip("presidio_anonymizer")
     from adh.curation.pii import PresidioRedactor
 
     try:
