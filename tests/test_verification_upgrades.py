@@ -21,6 +21,7 @@ Everything here runs hermetically with fakes; no network, no API keys.
 
 from __future__ import annotations
 
+import json
 import pytest
 
 import adh.verification.jury as jury_module
@@ -36,9 +37,10 @@ from adh.verification.jury import (
     JudgePanel,
     PanelResult,
     SwapConsistencyPanel,
-    _judge_prompt,
     build_judge,
 )
+
+from adh.llm.prompts import render_judge_prompt
 
 # ------------------------------------------------------------------ helpers
 
@@ -285,10 +287,38 @@ def test_heuristic_judge_accepts_and_ignores_reference():
 
 
 def test_llm_prompt_includes_reference_block_only_when_present():
-    without = _judge_prompt("q", "a", "rubric", ("helpfulness",))
+    without = render_judge_prompt("q", "a", ("helpfulness",))
     assert "<reference>" not in without
-    with_ref = _judge_prompt("q", "a", "rubric", ("helpfulness",), reference="gold answer")
+    with_ref = render_judge_prompt("q", "a", ("helpfulness",), reference="gold answer")
     assert "<reference>\ngold answer\n</reference>" in with_ref
+
+
+def test_a_grounded_record_is_judged_against_its_source():
+    from adh.generation import Candidate
+    from adh.verification import VerificationRouter
+
+    seen = {}
+
+    class Judge:
+        def evaluate(self, *, input, output, rubric, dimensions, reference=None, source=None):
+            seen["source"] = source
+            return PanelResult(scores={"truthfulness": 5.0}, models=("a",))
+
+    candidate = Candidate(
+        candidate_id="c",
+        job_id="j",
+        aspect_id="a0",
+        verifiability_tier=VerifiabilityTier.SOFT,
+        input="What does list.sort() return?",
+        output="The method returns None, because it sorts the list in place.",
+        source_text="list.sort() modifies the list in place and returns None.",
+    )
+    restored = Candidate.from_dict(json.loads(json.dumps(candidate.to_dict())))
+
+    VerificationRouter(spec=_spec(), judge=Judge()).verify(restored)
+
+    assert seen["source"] == candidate.source_text
+    assert "source_text" not in candidate.base_record_fields()
 
 
 # ------------------------------------------------------------------ build_judge wiring

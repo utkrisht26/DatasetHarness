@@ -42,6 +42,7 @@ from adh.llm import (
 )
 from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
+    JUDGE_OWN_ANSWER,
     render_caption_check,
     render_judge_prompt,
     render_judge_system,
@@ -55,12 +56,11 @@ DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MAX_TOKENS = 400
-# A caption judge scoring correctness below this doubts something the caption states.
-CAPTION_CORRECTNESS_FLOOR = 4.0
-# The same for text, where the judges are told that a factual error means 2 or less. The
-# average alone would let a well-written wrong answer through: 1, 5, 5, 5 makes 4.
-TEXT_ACCURACY_FLOOR = 3.0
+# A judge scoring one of these dimensions below the floor doubts something the record states,
+# and one such judge is enough. The average would hide it: 2, 5, 5, 5 makes 4.25.
 ACCURACY_DIMENSIONS = frozenset({"accuracy", "correctness", "factuality", "truthfulness"})
+ACCURACY_FLOOR = 4.0
+_OWN_ANSWER_TOKENS = 250
 _CALL_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = (1.0, 4.0)
 _sleep = time.sleep  # indirection so tests can fast-forward the backoff
@@ -155,6 +155,7 @@ class LlmJuryPanel:
     models: tuple[str, ...]
     usage: UsageTracker | None = None
     _judges: dict = field(default_factory=dict, init=False)
+    _own_answers: dict[tuple[str, str], str] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         from adh.llm import build_chat_model
@@ -172,21 +173,44 @@ class LlmJuryPanel:
         reference: str | None = None,
         response_first: bool = False,
         media_path: str | None = None,
+        source: str | None = None,
     ) -> PanelResult:
+        # A caption is checked against its picture and a grounded answer against its source.
+        # With neither, each judge first answers the question without seeing the response.
+        unaided = media_path is None and not reference and not source
+        ask_first = unaided and not ACCURACY_DIMENSIONS.isdisjoint(dimensions)
         if media_path is not None:
-            note_key, messages = "errors", _caption_messages(output, dimensions, media_path)
-        else:
-            note_key, messages = (
-                "reasoning",
-                _text_messages(input, output, rubric, dimensions, reference, response_first),
+            messages = _caption_messages(output, dimensions, media_path)
+
+        def messages_for(model_id: str, model) -> list:
+            if media_path is not None:
+                return messages
+            prompt = render_judge_prompt(
+                input,
+                output,
+                dimensions,
+                reference=reference,
+                source=source,
+                own_answer=self._own_answer(model_id, model, input) if ask_first else None,
+                response_first=response_first,
             )
+            return _with_rules(rubric, prompt)
+
+        # What the judge writes before it scores, in the words of its prompt.
+        note = "reasoning" if media_path is None else "errors"
         per_dim: dict[str, list[float]] = {d: [] for d in dimensions}
         used: list[str] = []
         objections: list[str] = []
         failure: Exception | None = None
         for model_id, model in self._judges.items():
             try:
-                response = self._call(model_id, model, messages, note_key, dimensions)
+                response = self._call(
+                    model_id,
+                    model,
+                    messages_for(model_id, model),
+                    schema=_verdict_schema(note, dimensions),
+                    max_tokens=_MAX_TOKENS,
+                )
             except ModelUnavailableError:
                 # A record is not decided by whoever happened to be up: the panel exists
                 # because one model family alone is not trusted. It is judged later.
@@ -196,8 +220,6 @@ class LlmJuryPanel:
                 if not is_refused_request(exc):
                     failure = exc
                 continue
-            if self.usage is not None:
-                self.usage.add_message(response)
             text = message_text(response)
             reply = _parse_reply(text, dimensions)
             if reply is None:
@@ -213,12 +235,11 @@ class LlmJuryPanel:
             used.append(model_id)
             for d in dimensions:
                 per_dim[d].append(scores[d])
-            floor = CAPTION_CORRECTNESS_FLOOR if media_path is not None else TEXT_ACCURACY_FLOOR
             objections.extend(
                 f"{model_id} scored {d} {scores[d]:g}: "
-                f"{str(payload.get(note_key, '')).strip()[:200] or 'no reason given'}"
+                f"{str(payload.get(note, '')).strip()[:200] or 'no reason given'}"
                 for d in dimensions
-                if d in ACCURACY_DIMENSIONS and scores[d] < floor
+                if d in ACCURACY_DIMENSIONS and scores[d] < ACCURACY_FLOOR
             )
         if not used:
             if failure is not None:  # nothing was judged, so nothing is rejected
@@ -228,15 +249,28 @@ class LlmJuryPanel:
         mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}
         return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
 
-    @staticmethod
-    def _call(model_id: str, model, messages: list, note_key: str, dimensions: tuple[str, ...]):
+    def _own_answer(self, model_id: str, model, question: str) -> str:
+        """What this judge says to the question, asked once per question."""
+        from langchain_core.messages import HumanMessage
+
+        key = (model_id, question)
+        if key not in self._own_answers:
+            messages = [HumanMessage(content=JUDGE_OWN_ANSWER.format(input=question))]
+            reply = self._call(model_id, model, messages, max_tokens=_OWN_ANSWER_TOKENS)
+            if self._own_answers.keys().isdisjoint((m, question) for m in self.models):
+                self._own_answers.clear()  # only the record at hand is judged twice
+            self._own_answers[key] = _THINK_RE.sub("", message_text(reply)).strip()
+        return self._own_answers[key]
+
+    def _call(self, model_id: str, model, messages: list, *, max_tokens: int, schema=None):
         """One judge call; a passing outage is retried, a lasting one raises."""
-        kwargs = schema_kwargs(model, _verdict_schema(note_key, dimensions))
+        kwargs = schema_kwargs(model, schema or {"type": "string"})
         if kwargs:  # local model: also bound the reply
-            kwargs["max_tokens"] = _MAX_TOKENS
+            kwargs = {**(kwargs if schema else {}), "max_tokens": max_tokens}
         for attempt in range(_CALL_ATTEMPTS):
             try:
-                return model.invoke(messages, **kwargs)
+                response = model.invoke(messages, **kwargs)
+                break
             except Exception as exc:
                 unavailable = as_unavailable(exc, model_id)
                 if unavailable is None:
@@ -244,15 +278,14 @@ class LlmJuryPanel:
                 if unavailable.kind is Outage.PERMANENT or attempt == _CALL_ATTEMPTS - 1:
                     raise unavailable from exc
                 _sleep(_RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)])
-        raise AssertionError("unreachable")  # pragma: no cover
+        if self.usage is not None:
+            self.usage.add_message(response)
+        return response
 
 
-def _text_messages(input, output, rubric, dimensions, reference, response_first) -> list:
+def _with_rules(rubric: str, prompt: str) -> list:
     from langchain_core.messages import HumanMessage, SystemMessage
 
-    prompt = _judge_prompt(
-        input, output, rubric, dimensions, reference=reference, response_first=response_first
-    )
     return [SystemMessage(content=render_judge_system(rubric)), HumanMessage(content=prompt)]
 
 
@@ -266,32 +299,17 @@ def _caption_messages(caption: str, dimensions: tuple[str, ...], media_path: str
     return [HumanMessage(content=[*view.parts, {"type": "text", "text": prompt}])]
 
 
-def _verdict_schema(note_key: str, dimensions: tuple[str, ...]) -> dict:
+def _verdict_schema(note: str, dimensions: tuple[str, ...]) -> dict:
     """Reply schema: the judge names problems first, then scores with them in view."""
     return {
         "type": "object",
         "properties": {
-            note_key: {"type": "string"},
+            note: {"type": "string"},
             **{d: {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]} for d in dimensions},
         },
-        "required": [note_key, *dimensions],
+        "required": [note, *dimensions],
         "additionalProperties": False,
     }
-
-
-def _judge_prompt(
-    input: str,
-    output: str,
-    rubric: str,
-    dimensions: tuple[str, ...],
-    reference: str | None = None,
-    *,
-    response_first: bool = False,
-) -> str:
-    """Human message for one judge call (``rubric`` goes in the system message)."""
-    return render_judge_prompt(
-        input, output, dimensions, reference=reference, response_first=response_first
-    )
 
 
 # ------------------------------------------------------------------ position-swap
@@ -323,10 +341,13 @@ class SwapConsistencyPanel:
         rubric: str,
         dimensions: tuple[str, ...],
         reference: str | None = None,
+        source: str | None = None,
     ) -> PanelResult:
         kwargs = dict(
             input=input, output=output, rubric=rubric, dimensions=dimensions, reference=reference
         )
+        if source and accepts_argument(self.inner.evaluate, "source"):
+            kwargs["source"] = source
         passes = [self.inner.evaluate(**kwargs)]
         if accepts_argument(self.inner.evaluate, "response_first"):
             passes.append(self.inner.evaluate(**kwargs, response_first=True))

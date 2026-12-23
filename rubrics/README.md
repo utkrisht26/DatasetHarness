@@ -10,11 +10,21 @@ file).
 
 ## How the score is used
 
-- Each judge returns 0 to 5 per dimension. A judge whose reply lacks a dimension, or that
-  errors, drops out of the panel and is logged.
-- The router keeps a record when the **mean** of the dimension scores (averaged over the
-  panel, and over both presentation orders when `position_swap` is on) is at least
+- Each judge returns 0 to 5 per dimension. A judge whose reply lacks a dimension drops out of
+  the panel and is logged. A judge that cannot be reached is different: the record waits, and is
+  judged by the full panel when the run continues.
+- What a judge checks against, best first: the reference answer when the record has one, the
+  source passage the record was written from, and otherwise the judge's own answer, which it
+  gives **before** it sees the response. Shown a false answer first, small judges tend to
+  believe it.
+- One judge scoring an accuracy dimension (`correctness`, `truthfulness`, `accuracy` or
+  `factuality`) below 4 drops the record, whatever the average is. A rubric without one of
+  those names, for creative writing for example, is graded on the average alone.
+- Otherwise the router keeps a record when the **mean** of the dimension scores (averaged over
+  the panel, and over both presentation orders when `position_swap` is on) is at least
   `judge_config.min_score` (default 3.5).
+- Captions of images and video have a fixed rubric (correctness, completeness, clarity), and the
+  judges see the picture.
 
 ## Anti-bias checklist for operators
 

@@ -294,12 +294,16 @@ def test_a_judge_that_only_babbles_does_reject(monkeypatch, photo):
 
 
 # --------------------------------------------------------------------- text jury
-def _ask(panel, dimensions=("helpfulness", "truthfulness")):
+QUESTION = "What does list.sort() return?"
+
+
+def _ask(panel, dimensions=("helpfulness", "truthfulness"), **evidence):
     return panel.evaluate(
-        input="What does list.sort() return?",
+        input=QUESTION,
         output="A new sorted list.",
         rubric="",
         dimensions=dimensions,
+        **evidence,
     )
 
 
@@ -307,20 +311,59 @@ def _grades(reasoning="fine", **scores) -> str:
     return json.dumps({"reasoning": reasoning, **scores})
 
 
+def _prompts(judge) -> list[str]:
+    return [messages[-1].content for messages, *_ in judge.calls]
+
+
 def test_a_well_written_wrong_answer_is_rejected(monkeypatch):
     panel = _panel(
         monkeypatch,
-        a=Scripted(_grades(helpfulness=5, truthfulness=5)),
-        b=Scripted(_grades("sort() returns None", helpfulness=5, truthfulness=1)),
+        a=Scripted("It returns None.", _grades(helpfulness=5, truthfulness=5)),
+        b=Scripted("None.", _grades("sort() returns None", helpfulness=5, truthfulness=2)),
     )
 
     result = _ask(panel)
 
     assert result.overall > 3.5
-    assert result.objections == ("b scored truthfulness 1: sort() returns None",)
+    assert result.objections == ("b scored truthfulness 2: sort() returns None",)
 
 
-def test_a_small_inaccuracy_is_left_to_the_average(monkeypatch):
-    judge = Scripted(_grades(helpfulness=1, truthfulness=3))
+def test_a_judge_answers_before_it_sees_the_response(monkeypatch):
+    """Shown a false answer first, a small judge adopts it (measured on gemma3:4b)."""
+    judge = Scripted("It returns None.", _grades(helpfulness=5, truthfulness=5))
 
-    assert _ask(_panel(monkeypatch, a=judge)).objections == ()
+    _ask(_panel(monkeypatch, a=judge))
+
+    alone, graded = _prompts(judge)
+    assert QUESTION in alone and "A new sorted list." not in alone
+    assert "<own_answer>\nIt returns None.\n</own_answer>" in graded
+
+
+@pytest.mark.parametrize("evidence", [{"source": "sort() sorts in place."}, {"reference": "None"}])
+def test_evidence_takes_the_place_of_the_judges_memory(monkeypatch, evidence):
+    judge = Scripted(_grades(helpfulness=5, truthfulness=5))
+
+    _ask(_panel(monkeypatch, a=judge), **evidence)
+
+    [prompt] = _prompts(judge)
+    assert next(iter(evidence.values())) in prompt
+
+
+def test_style_only_rubrics_need_no_answer_of_the_judges_own(monkeypatch):
+    judge = Scripted(_grades(vividness=5))
+
+    assert _ask(_panel(monkeypatch, a=judge), dimensions=("vividness",)).overall == 5
+
+
+def test_judging_in_both_orders_asks_for_the_own_answer_once(monkeypatch):
+    grades = _grades(helpfulness=5, truthfulness=5)
+    judge = Scripted("It returns None.", grades, grades, "About tuples.", grades)
+    panel = _panel(monkeypatch, a=judge)
+
+    jury.SwapConsistencyPanel(panel).evaluate(
+        input=QUESTION, output="None.", rubric="", dimensions=("helpfulness", "truthfulness")
+    )
+    panel.evaluate(input="And tuples?", output="x", rubric="", dimensions=("truthfulness",))
+
+    assert len(judge.calls) == 5
+    assert "About tuples." in _prompts(judge)[-1]

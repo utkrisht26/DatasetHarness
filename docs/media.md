@@ -5,8 +5,27 @@ text about the domain — Engine A routes them exclusively to the **MEDIA channe
 back to crawling pages *about* the topic. Assets are staged content-addressed
 (`media_staging/<sha256>.<ext>` + metadata sidecar) under the spec's `limits.max_storage_mb`
 budget, filtered by type/duration/orientation constraints and license, then packaged into records
-carrying a `MediaRef` (sha256, bytes, duration, resolution, attribution). Captions v1 come from
-**source metadata** (title/tags/alt); vision-model frame captioning is a designed-in upgrade seam.
+carrying a `MediaRef` (sha256, bytes, duration, resolution, attribution).
+
+## Captions
+
+`adh make` and `adh build` caption every asset with a vision model:
+
+1. **Write.** The first of `generator_models` is shown the picture itself, or four frames spread
+   over a clip, and describes what is visible. The source's own title and tags are never shown
+   to a model: uploaders often get them wrong. A picture that does not fit the job's description is skipped, with the reason.
+2. **Check.** Every model in `judge_config.models` is shown the same picture next to the caption
+   and lists what is wrong before it scores. The panel needs two model families, such as
+   Google's Gemma and Alibaba's Qwen. One judge scoring correctness below 4 drops the caption.
+3. **Replace.** For each caption that is dropped, `adh make` fetches another picture, until the
+   target is met or the sources have no more.
+
+A model that stops answering is never counted as a rejection. The picture waits, and the next run
+picks it up. A model that cannot see images is reported before anything is downloaded.
+
+Two hosted or two local models work equally; for local ones see
+[Local models](operations.md#local-models-no-api-key). `--offline` builds captions from source
+titles instead, for trying out the pipeline only.
 
 ## Providers — one port, many backends
 
@@ -15,10 +34,20 @@ is loud on stderr, none fatal while another backend serves):
 
 | Backend | Media types | Needs | License posture |
 |---------|-------------|-------|-----------------|
-| [Openverse](https://api.openverse.org/) | image, gif | nothing (keyless; optional `OPENVERSE_API_KEY`) | CC / public-domain — known |
+| [Open Images](https://storage.googleapis.com/openimages/web/index.html) | image | nothing; a 45 MB index, fetched once and cached | CC BY 2.0 — known |
+| [Wikimedia Commons](https://commons.wikimedia.org/) | image | nothing | CC / public domain — known |
+| [Openverse](https://api.openverse.org/) | image, gif | nothing, but only a handful of requests a day without the free `OPENVERSE_API_KEY` | CC / public domain — known |
 | Direct-web harvest | image, gif, video | live search port (`TAVILY_API_KEY` recommended) | **unknown**, recorded honestly |
 | [Pexels](https://www.pexels.com/api/) | video | `PEXELS_API_KEY` | Pexels-License |
 | yt-dlp | video | `webvideo` extra (`uv sync --extra webvideo`) | site terms → `"unknown"` unless recognized |
+
+Open Images comes first because it has no quota and people have confirmed what each picture shows.
+The index covers 41,620 photos under 6,872 labels, so searches should name one visible thing
+("lighthouse", "bicycle"); the planner is told so. That is plenty for hundreds of pictures on common
+subjects. For thousands, or for rare subjects, add a free Openverse key. A source that is busy or out
+of quota is dropped for the rest of the run, and the others carry on.
+
+There is no keyless source of video yet: video jobs need Pexels, yt-dlp or a search key.
 
 ## License ladder (two-layer policy)
 
@@ -37,15 +66,28 @@ per-hop DNS repinning, post-connect peer re-check). DRM boundaries are respected
 yt-dlp's default refusal of protected streams **is** the boundary and its bypass flags are never
 set — if it plays in an open player we can fetch it; Netflix-class DRM stays out.
 
-Delivery picks a trainer layout via `delivery_layout`: `"hf"` (default; `media/<sha256>.<ext>` +
-parquet/jsonl — sensible for images) or `"ltx"` (LTX-Video trainer: `videos/NNNNN_<sha8>.mp4` +
+Delivery picks a trainer layout via `delivery_layout`: `"hf"` (default; `media/<sha256>.<ext>`,
+`media/metadata.jsonl` with each file's caption, and the full records as parquet/jsonl) or `"ltx"` (LTX-Video trainer: `videos/NNNNN_<sha8>.mp4` +
 aligned `metadata.jsonl` + `prompts.txt` — sensible for video). Custom layouts register through
 [`delivery/layouts.py`](../src/adh/delivery/layouts.py). Manifest rows of `kind:"asset"` flow into
 publish uploads, Croissant distributions, and quality stats automatically.
 
+Opening an `"hf"` dataset, from inside its folder:
+
+```python
+from datasets import load_dataset
+
+rows = load_dataset("imagefolder", data_dir="media")["train"]
+rows[0]["image"], rows[0]["text"]
+```
+
 Live recipes:
 
 ```bash
+# Images and captions, no API key at all (examples/local_images.yaml):
+uv sync --extra media --extra agents --extra deliver
+uv run adh make examples/local_images.yaml
+
 # Keyless open-web images — no API key required (examples/openverse_images.yaml):
 uv sync --extra web --extra agents --extra deliver
 uv run adh run examples/openverse_images.yaml --yes

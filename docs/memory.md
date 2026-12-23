@@ -4,8 +4,8 @@
 > or as a new contributor. It records what is done, what is open, and exactly where work stopped.
 > Update the "Last updated" line and the relevant sections whenever you finish a chunk of work.
 
-**Last updated:** 2026-10-21
-**Active branch:** `fix/live-run-quality` (pushed to `origin`; **no PR opened yet, not merged** into `main`)
+**Last updated:** 2026-12-22
+**Active branch:** `claude/admiring-mayer-bnf297` (pushed to `origin`; no PR opened)
 **Remote:** `github.com/utkrisht26/DatasetHarness`
 **Frontend:** separate repo at `../adh-frontend` (React + Vite operator console, last commit "complete phase 2 operator console")
 
@@ -30,6 +30,8 @@ Other surfaces: the CLI (`src/adh/cli.py`), an HTTP gateway (`adh serve`: `/api/
 ### CLI
 
 ```bash
+adh make <spec.yaml> [--local] [--yes] [--fresh] # spec -> finished dataset; run again to continue
+adh doctor [spec.yaml] [--local]                 # are all models and tools there, and answering?
 adh validate <spec.yaml>                         # validate a Job Spec
 adh discover <spec.yaml> [--no-llm]              # print the source plan
 adh run <spec.yaml> --work-dir <ABS path> --yes [--no-llm] [--fresh]   # Engine A
@@ -72,7 +74,29 @@ adh serve --runs-dir ./runs                      # API for the frontend
 
 `runs/` is gitignored, so these exist only on the original machine.
 
-### Latest branch: `fix/live-run-quality` (on top of `8cd69d1`)
+### Latest branch: `claude/admiring-mayer-bnf297`: no API key, one command, real captions
+Goal: on a machine with no keys, one command turns a spec into a finished dataset every time, for
+text and for images with captions, and never ships filler.
+
+- **Local models** through Ollama's own API (`src/adh/llm/ollama.py`): `num_ctx` per request and
+  replies constrained to a JSON schema. `--local` or `ollama:` ids in the spec.
+- **An outage is not a verdict** (`src/adh/llm/errors.py`). A model that is down, out of quota or
+  killed leaves the record for later; it is never scored 0 and never replaced by template text.
+  No record is decided by part of the panel.
+- **Captions** are written by a vision model looking at the picture (`generation/captioner.py`) and
+  checked by two others looking at it again (`verification/jury.py`).
+- **Judging needs evidence.** Small judges believe what they read: shown five false answers about
+  Python, gemma3:4b gave all five full marks. Each judge now checks against the reference, the
+  source passage, or its own answer given *before* it sees the response, and one accuracy score
+  below 4 drops the record. With that, gemma3:4b rejected all five and kept 4 of 5 true answers.
+- **Keyless pictures**: Open Images (first: no quota, labels confirmed by people), Wikimedia
+  Commons, Openverse (`src/adh/channels/media/`). A busy or exhausted source is dropped for the run.
+- **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop.
+- `adh make` (`orchestration/make.py`) tops the dataset up until the target is met.
+
+LIVERUNS
+
+### Earlier branch: `fix/live-run-quality` (on top of `8cd69d1`)
 All found by the live run, all fixed test-first:
 
 | Commit | Fix |
@@ -109,10 +133,15 @@ bite in practice). It is a **reasoning model** with highly variable thinking len
 specs must set `generation_params.max_tokens: 16384`. It is slow: about 3 to 4 minutes per seed.
 
 ### Practical gotchas
-- Spec file paths (`record_schema_ref`, `rubric_ref`, `decontaminate_against`) resolve **relative to the spec file's directory**; use absolute paths or paths relative to the spec.
+- **Local models and memory:** start Ollama with `LLAMA_ARG_CACHE_RAM=0`. Its prompt cache grows by about 170 MB per
+  picture until the system kills the model ("unexpected EOF"). qwen3-vl:4b and gemma3:4b together hold 10 of 16 GB, so
+  do not run test suites next to them.
+- **Prompts for small judges are measured, not styled.** The caption check and the text check were each calibrated on
+  true and false examples; re-measure before rewording (notes in `llm/prompts/caption.py` and `judge.py`).
+- Spec file paths (`record_schema_ref`, `rubric_ref`, `decontaminate_against`) resolve from the nearest folder above the spec that contains the schema, so a spec may sit at any depth.
 - Always pass an **absolute** `--work-dir` when running builds in the background.
 - Heuristic discovery (`--no-llm`) splits `description`/`motivation` into aspects **literally**, so write them as short topic phrases ("Rust Pin API for futures. Tokio task scheduling internals."), not prose.
-- Full deepagents discovery costs ~80 model calls; use `--no-llm` discovery when quota is tight.
+- `ADH_DISCOVERY_AGENT=deep` (the older agent) costs ~80 model calls; the default planner costs about one.
 - To reproduce the latest live run, copy `examples/rust_async_macros.yaml` and change: `name: rust-async-live-small`, `target_size.records: 12`, `discovery.channels: [web, synthesis]`, `limits.max_pages_scraped: 40`, `generation_params.max_tokens: 16384`, `output_format: parquet`, plus the topic-phrase `description` above. Then:
   ```bash
   adh run  spec.yaml --work-dir "$PWD/runs/rust-async-live-small" --yes --no-llm
@@ -124,22 +153,23 @@ specs must set `generation_params.max_tokens: 16384`. It is slow: about 3 to 4 m
 ## 4. What REMAINS (prioritised)
 
 ### Immediate (where work stopped)
-1. **Open a PR** for `fix/live-run-quality` into `main` (pushed, PR not yet created): https://github.com/utkrisht26/DatasetHarness/pull/new/fix/live-run-quality
-2. **Confirm the first CI run is green** on the PR. The workflow was written and its lint step checked locally, but the clean-machine install is only exercised on GitHub.
-3. **Re-run the 50-record job with the crawl fixes** (owner asked not to re-run yet). Spec: copy of the rust-async-50 spec (6 Rust async aspects, `target_size.records: 50`, `max_pages_scraped: 140`, `generation_params.max_tokens: 16384`). Re-run Engine A with `--fresh` into a new work dir (or the same one) so the crawl uses the new gates, then `adh build` without `--fresh` keeps the 25 verified records and tops up. Watch `skipped_grounding` and `dropped_quality` in the summary.
+1. **Open a PR** for the active branch when the owner asks for one, and check its CI run.
+2. **Re-run the 50-record Rust job** with the crawl fixes and the new judging (see the spec notes in
+   section 3).
 
 ### Dataset quality
-3. **Self-judging:** the generator and the judge are the same model family. The jury once scored a non-answer 5/5/5, and accepted records have shown helpfulness 2.5 carried by clarity 5. Add a judge from a **different model family** to `ADH_JUDGE_MODELS`, and consider a per-dimension floor (not only the mean ≥ `min_score`).
+3. ~~**Self-judging**~~ — **DONE**: two families are required, judges answer first, and accuracy has a floor.
 4. **License coverage is 0%** for web records (all `unknown`), so a public publish is refused. Needs license detection for crawled pages (page metadata / footer / known-domain table) or an allowlist of known-licensed sources.
 5. ~~**Junk sources** (job boards, crypto sites)~~ — **DONE** (`2f39028` + follow-up, see §2). Not yet validated on a live run; watch the plan notes (`skip <url>: junk source (...)`) for wrongly skipped pages. Known gap: `adh.channels.base` imports `adh.discovery.models`, so the crawler still depends on the discovery package (pre-existing).
 6. **Heuristic aspect decomposition** takes goal text literally (see the gotchas above); it should extract topics, not sentences.
-7. **Judge 429s look like rejections:** a rate-limited judge abstains with score 0, which is counted as a jury rejection. It should surface as an outage (retry / pause), not a quality drop.
+7. ~~**Judge 429s look like rejections**~~ — **DONE**: the build pauses and the record is judged later.
 
 ### Scale / ops
 8. **`cost_usd` is always null** for OpenRouter responses, so `limits.max_cost_usd` can never trip. Read cost from the provider's usage payload or a price table.
 9. **Bigger runs:** the free MiniMax model works but is slow (~3–4 min per real generation) and judges its own output. A paid or faster model, and a second judge family, are the next lever after crawl quality.
 10. **No frontend tests**, and the frontend repo has no CI.
-11. **Media:** VLM captioning for video/image records (captions currently come from source metadata); a live Pexels run needs `PEXELS_API_KEY`.
+11. **Media:** a keyless source of *video* (images have three); more Open Images than the 41,620 indexed photos (the
+    training split has 9 million); a live Pexels run needs `PEXELS_API_KEY`.
 12. Publishing has **no HTTP route** by design (uploads need an auth layer); CLI only.
 
 ---

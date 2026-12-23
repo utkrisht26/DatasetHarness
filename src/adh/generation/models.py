@@ -99,6 +99,9 @@ class Candidate:
     # delivery layouts — it is never serialized into shipped artifacts.
     media: MediaRef | None = None
     staged_path: str | None = None
+    # The passage the writer was given, so that the judges can check against it. Local-only
+    # like ``staged_path``: its licence may not allow shipping it.
+    source_text: str | None = None
 
     def to_verifier_request(self) -> VerifierRequest:
         # Media candidates thread their staged clip through so deterministic
@@ -144,6 +147,7 @@ class Candidate:
             "cost_usd": self.cost_usd,
             "media": self.media.model_dump(mode="json") if self.media is not None else None,
             "staged_path": self.staged_path,
+            "source_text": self.source_text,
         }
 
     @classmethod
@@ -176,6 +180,7 @@ class Candidate:
             cost_usd=float(data.get("cost_usd", 0.0)),
             media=MediaRef(**data["media"]) if data.get("media") else None,
             staged_path=data.get("staged_path"),
+            source_text=data.get("source_text"),
         )
 
     def base_record_fields(self) -> dict:

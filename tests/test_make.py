@@ -335,3 +335,53 @@ def test_a_text_job_without_a_writer_is_refused():
     fatal = [c for c in check_job(spec, ModelRoles(None, (), ())) if c.fatal and not c.ok]
     assert [c.name for c in fatal] == ["writer model"]
     assert "--local" in fatal[0].remedy
+
+
+# ---------------------------------------------------------------------------- doctor
+def _doctor(cli, monkeypatch, *, checks, answers=None):
+    monkeypatch.setattr(cli, "check_job", lambda spec, roles: checks)
+    asked = []
+
+    def ask(model_id, *, show_picture):
+        asked.append((model_id, show_picture))
+        return answers[model_id]
+
+    monkeypatch.setattr(cli, "ask_model", ask)
+    return asked
+
+
+def test_doctor_asks_every_model_and_shows_pictures_only_to_those_that_need_eyes(
+    cli, monkeypatch, tmp_path
+):
+    from adh.preflight import Check
+
+    monkeypatch.setenv("ADH_DISCOVERY_MODEL", "ollama:planner")
+    spec = str(_yaml(tmp_path))
+    models = ("ollama:qwen-cap", "ollama:gemma-a", "ollama:qwen-b")
+    answers = {m: Check(m, True, "answers") for m in (*models, "ollama:planner")}
+    asked = _doctor(cli, monkeypatch, checks=[], answers=answers)
+
+    assert cli.main(["doctor", spec]) == 0
+    assert dict(asked) == {"ollama:planner": False} | dict.fromkeys(models, True)
+
+
+def test_doctor_fails_when_a_model_does_not_answer(cli, monkeypatch, tmp_path, capsys):
+    from collections import defaultdict
+
+    from adh.preflight import Check
+
+    silent = Check("m", False, "no answer", "ollama ps")
+    _doctor(cli, monkeypatch, checks=[], answers=defaultdict(lambda: silent))
+
+    assert cli.main(["doctor", str(_yaml(tmp_path))]) == 1
+    assert "Not ready" in capsys.readouterr().out
+
+
+def test_doctor_does_not_wait_for_models_that_are_not_there(cli, monkeypatch, tmp_path, capsys):
+    from adh.preflight import Check
+
+    missing = Check("ollama:x", False, "not downloaded", "ollama pull x")
+    asked = _doctor(cli, monkeypatch, checks=[missing])
+
+    assert cli.main(["doctor", str(_yaml(tmp_path))]) == 1
+    assert asked == [] and "ollama pull x" in capsys.readouterr().out

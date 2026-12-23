@@ -20,14 +20,13 @@ def test_old_import_paths_resolve_to_library():
     assert jury.DEFAULT_RUBRIC == lib.JUDGE_DEFAULT_RUBRIC
 
 
-def test_judge_prompt_wraps_material_in_tags_and_asks_for_reasoning():
-    from adh.verification.jury import _judge_prompt
-
-    prompt = _judge_prompt("in", "out", "rubric", ("a", "b"), reference="ref")
+def test_judge_prompt_wraps_material_in_tags_and_asks_for_reasoning_before_scores():
+    prompt = lib.render_judge_prompt("in", "out", ("a", "b"), reference="ref", source="src")
     assert prompt.index("<input>\nin\n</input>") < prompt.index("<response>\nout\n</response>")
     assert "<reference>\nref\n</reference>" in prompt
+    assert "<source>\nsrc\n</source>" in prompt and "<own_answer>" not in prompt
     assert '{"reasoning": "<one or two sentences>", "a": <0-5>, "b": <0-5>}' in prompt
-    swapped = _judge_prompt("in", "out", "rubric", ("a",), response_first=True)
+    swapped = lib.render_judge_prompt("in", "out", ("a",), response_first=True)
     assert swapped.index("<response>") < swapped.index("<input>")
 
 
@@ -127,7 +126,7 @@ def test_live_panel_sends_base_rules_and_logs_dropouts(monkeypatch, caplog):
             return R()
 
     replies = {
-        "good:m": FakeModel('{"reasoning": "fine", "a": 4}'),
+        "good:m": FakeModel('{"errors": "none", "a": 4}'),
         "bad:m": FakeModel('{"b": 5}'),
         "err:m": FakeModel(RuntimeError("429")),
     }

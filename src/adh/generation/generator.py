@@ -277,6 +277,7 @@ class LlmGenerator:
                 language=spec.languages[0] if spec.languages else "en",
                 task_category=_task_category(spec),
                 cost_usd=(delta.cost_usd or 0.0) if delta else 0.0,
+                source_text=grounding.strip() or None,
             )
         ]
 

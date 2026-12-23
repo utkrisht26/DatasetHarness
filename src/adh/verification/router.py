@@ -136,6 +136,8 @@ class VerificationRouter:
         extras = {}
         if candidate.media is not None and accepts_argument(self.judge.evaluate, "media_path"):
             extras["media_path"] = candidate.staged_path  # judge the caption by the picture
+        elif candidate.source_text and accepts_argument(self.judge.evaluate, "source"):
+            extras["source"] = candidate.source_text  # and an answer by what it was written from
         try:
             panel = self.judge.evaluate(
                 input=candidate.input,

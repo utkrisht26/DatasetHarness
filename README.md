@@ -92,24 +92,41 @@ Every record carries its own lineage
 
 ## Quickstart
 
-The offline demo runs the whole pipeline, Engine A and Engine B, with in-memory backends.
-It needs no API keys and no network access:
+### A real dataset, with no API key
+
+Every model runs on your machine through [Ollama](https://ollama.com). You need about 7 GB of
+disk for the two models and 16 GB of memory.
+
+```bash
+ollama pull qwen3-vl:4b-instruct
+ollama pull gemma3:4b
+uv sync --extra media --extra agents --extra deliver
+```
+
+```bash
+uv run adh doctor examples/local_images.yaml   # checks every model and tool the job needs
+```
+
+```bash
+uv run adh make examples/local_images.yaml     # image + caption pairs
+uv run adh make examples/local_qa.yaml         # question/answer pairs
+```
+
+`adh make` goes from the spec to a finished dataset: it finds sources, downloads them, writes
+the records, has two models from different makers check each one, and keeps going until the
+target is met. If it is interrupted or a model stops answering, run the same command again and it
+continues where it stopped. To use local models for a spec of your own, add `--local`.
+
+### The pipeline without any model
+
+The offline demo runs both engines on in-memory stand-ins, with no keys and no network:
 
 ```bash
 uv sync
 uv run python examples/demo_offline.py
 ```
 
-```text
-Fetch plan for job 'rust-async-demo':
-  2 ranked source(s), 0 synthesis aspect(s)
-   1. [datasets ] score=0.6495 shape=0.8   yield~1    lic=MIT
-   2. [web      ] score=0.4995 shape=0.8   yield~1    lic=MIT
-...
-records shipped    : 9  (from 48 generated, accept rate 18.8%)
-  by split        : {'train': 6, 'validation': 2, 'test': 1}
-  docs            : datasheet.md, croissant.json, README.md
-```
+### Hosted models and the other commands
 
 For live runs, install the extras you need (`web`, `agents`, `search`, `verify`, `dedup`,
 `deliver`, `serve`, `publish`, `pii`, ...) and copy [`.env.example`](./.env.example) to `.env`.
@@ -117,6 +134,8 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 
 | Command | What it does |
 |---------|--------------|
+| `adh make spec.yaml` | Spec to finished dataset in one command; run it again to continue |
+| `adh doctor [spec.yaml]` | Check that every model and tool a run needs is there and answers |
 | `adh validate spec.yaml` | Check a Job Spec against the contract and its referenced files |
 | `adh discover spec.yaml` | Print the ranked source plan |
 | `adh run spec.yaml --work-dir DIR` | Engine A: discover, approve, acquire |
@@ -148,8 +167,11 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 ## Media datasets
 
 Specs with `modality: "image"` or `"video"` collect real media assets instead of text about
-the topic. Sources include Openverse (keyless), Pexels, direct web harvest, and yt-dlp. Output
-can use trainer-ready layouts, such as the LTX-Video layout. See the [media guide](./docs/media.md).
+the topic. A vision model looks at each picture or clip and writes the caption, and two others look
+again to check it; one confirmed mistake drops the caption. Pictures come from Open Images,
+Wikimedia Commons and Openverse without a key, and from Pexels, the open web and yt-dlp when those
+are set up. The result opens directly in Hugging Face's `imagefolder` loader, or in the LTX-Video
+trainer. See the [media guide](./docs/media.md).
 
 ## Engineering
 
@@ -205,8 +227,8 @@ docs/             design, contract, research, and operations docs
 All phases (contract, Engine A, Engine B, loop, publish, gateway) are implemented and have
 produced datasets on live models. Open items are tracked in [docs/memory.md](./docs/memory.md):
 
-- **Judge independence:** live runs have used generator and judge models from the same family.
-  A different-family judge and per-dimension score floors are next.
+- **Small models make small mistakes:** the local judges catch wrong objects, colours and actions
+  well, but they can miss a wrong count. Use larger or hosted models where that matters.
 - **Web license detection:** crawled pages are currently all `"unknown"`, which blocks public
   publishing of web-derived data until license detection lands.
 - **Cost metering:** `cost_usd` comes back empty from OpenRouter responses, so the cost limit
