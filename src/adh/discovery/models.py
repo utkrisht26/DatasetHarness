@@ -170,9 +170,6 @@ class FetchPlan:
     def is_empty(self) -> bool:
         return not self.sources and not self.synthesis_aspects
 
-    def by_channel(self, channel: SourceChannel) -> tuple[RankedSource, ...]:
-        return tuple(s for s in self.sources if s.channel == channel)
-
     def to_dict(self) -> dict:
         """JSON form for ``plan.json`` — the plan must survive the approval pause."""
         return {

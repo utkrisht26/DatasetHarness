@@ -450,13 +450,7 @@ class PoliteFetcher:
             return json.loads(self._read_capped(resp.raw, url, self.max_chars))  # bytes: UTF-8
 
     # ---------------------------------------------------------------- stream
-    def stream(
-        self,
-        url: str,
-        *,
-        max_bytes: int,
-        content_type_prefixes: tuple[str, ...] = DEFAULT_ASSET_CONTENT_TYPES,
-    ) -> Iterator[bytes]:
+    def stream(self, url: str, *, max_bytes: int) -> Iterator[bytes]:
         """Preflight every gate, then yield the asset in chunks.
 
         Raises :class:`UrlBlocked` / :class:`UnsupportedContentType` /
@@ -471,7 +465,7 @@ class PoliteFetcher:
             if response.status >= 400:  # noqa: PLR2004 - HTTP error class
                 raise OSError(f"HTTP {response.status} fetching {url!r}")
             ctype = response.header("content-type").strip().lower()
-            if content_type_prefixes and not ctype.startswith(content_type_prefixes):
+            if not ctype.startswith(DEFAULT_ASSET_CONTENT_TYPES):
                 raise UnsupportedContentType(
                     f"{url!r} serves {ctype or 'unknown'!r}; not an asset stream"
                 )

@@ -56,10 +56,9 @@ def _csv(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in (value or "").split(",") if part.strip())
 
 
-def env_model_list(env_name: str, environ: Mapping[str, str] | None = None) -> list[str]:
-    """Return a comma-separated model list from an environment mapping."""
-    source = os.environ if environ is None else environ
-    return list(_csv(source.get(env_name)))
+def env_model_list(env_name: str) -> list[str]:
+    """The comma-separated model list in an environment variable."""
+    return list(_csv(os.environ.get(env_name)))
 
 
 class Settings(BaseModel):
