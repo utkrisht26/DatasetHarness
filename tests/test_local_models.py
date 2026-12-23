@@ -212,6 +212,18 @@ def test_a_file_that_is_not_media_is_unreadable(tmp_path):
         look_at(path)
 
 
+def test_a_picture_too_large_to_open_is_unreadable(tmp_path, monkeypatch):
+    """Pillow's refusal is an error of its own, and ended the build when a judge met it."""
+    from PIL import Image
+
+    path = tmp_path / "panorama.png"
+    Image.new("RGB", (640, 480)).save(path)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)
+
+    with pytest.raises(UnreadableMediaError, match="decompression bomb"):
+        look_at(path)
+
+
 # ------------------------------------------------------------------ caption jury
 @pytest.fixture
 def photo(tmp_path):
@@ -444,6 +456,37 @@ def test_support_that_the_source_does_not_contain_counts_as_none(monkeypatch, cl
     result = _ask(_panel(monkeypatch, a=judge), source=SOURCE)
 
     assert result.objections == (f'a: "{claim}" is not in the source',)
+
+
+@pytest.mark.parametrize("checks", [{}, {"checks": []}, {"checks": "all correct"}])
+def test_top_marks_without_a_single_check_are_no_judgement(monkeypatch, checks):
+    judge = Scripted(json.dumps({**checks, "helpfulness": 5, "truthfulness": 5}))
+
+    result = _ask(_panel(monkeypatch, a=judge), source=SOURCE)
+
+    assert (result.overall, result.models) == (0, ())
+
+
+def test_a_statement_is_right_or_it_is_not(monkeypatch):
+    checks = [{"claim": "It has 9 arches", "fact": "It has 167.", "verdict": "partly right"}]
+    judge = Scripted("167.", json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}))
+
+    [objection] = _ask(_panel(monkeypatch, a=judge)).objections
+
+    assert "It has 167." in objection
+
+
+def test_saying_that_there_is_no_quote_is_not_a_quote(monkeypatch):
+    """It counted as one wherever the text happens to use the word "source"."""
+    checks = [{"claim": "Nero built it", "fact": "Not in the source.", "verdict": "right"}]
+    judge = Scripted(
+        json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}),
+        _answer("not in the source"),
+    )
+
+    result = _ask(_panel(monkeypatch, a=judge), source="Its source was a spring near Subiaco.")
+
+    assert result.objections == ('a: "Nero built it" is not in the source',)
 
 
 @pytest.mark.parametrize(

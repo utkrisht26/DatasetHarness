@@ -624,6 +624,18 @@ def test_size_and_format_come_from_the_file_not_the_source(tmp_path):
     assert (meta["width"], meta["height"], meta["format"]) == (640, 480, "png")
 
 
+def test_a_second_copy_does_not_change_who_is_credited(tmp_path):
+    """The same file offered twice: the dataset named the uploader the lineage did not."""
+    first = _image_hit(license="CC-BY-2.0", attribution="Ada", content=_png(640, 480))
+    copy = replace(first, media_id="img-2", page_url="https://other.example/2", attribution="Bo")
+
+    [chunk] = _fetch_images(tmp_path, [first, copy])
+
+    meta = json.loads(Path(chunk.content_uri + ".meta.json").read_text())
+    assert (meta["url"], meta["attribution"]) == (chunk.source_url, "Ada")
+    assert (meta["width"], meta["height"]) == (640, 480)  # as measured
+
+
 def test_same_titled_assets_do_not_look_saturated(tmp_path):
     from adh.orchestration.engine_a import _SaturationGovernor
 

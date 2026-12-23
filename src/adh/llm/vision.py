@@ -47,7 +47,9 @@ def look_at(path: str | Path) -> View:
         if kind.animated:
             return View("animation", _parts(_gif_frames(asset), FRAME_MAX_SIDE))
         return View("image", _parts([_open_image(asset)], IMAGE_MAX_SIDE))
-    except (OSError, ValueError, ArithmeticError) as exc:
+    except ImportError:  # says nothing about the asset
+        raise
+    except Exception as exc:  # noqa: BLE001 - Pillow and FFmpeg each have errors of their own
         raise UnreadableMediaError(f"cannot decode {asset.name}: {exc}") from exc
 
 

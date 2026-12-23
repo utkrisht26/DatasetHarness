@@ -402,6 +402,10 @@ def _acquire(
         aspect_terms={a.aspect_id: (a.topic, *a.keywords) for a in approved.aspects},
     )
 
+    if not chunks and not (decision.approve_synthesis and approved.synthesis_aspects):
+        # Sources were read and nothing came of it, which would end this run too. A search
+        # service that was down looks just the same, so they are read once more.
+        state.completed_source_ids.clear()
     if media_extra is not None:  # a short dataset: ask the same media queries for more
         state.reopen(s.source_id for s in approved.sources if s.channel is SourceChannel.MEDIA)
     pending_ids = [s.source_id for s in approved.sources if not state.is_done(s.source_id)]
@@ -491,6 +495,7 @@ def _acquire(
         # way round it would lose everything the source gave.
         _write_manifest(manifest_path, chunks, [])
         state.mark_done(sid)
+        state.metrics = metrics  # what a source cost counts against the limits after a kill too
 
         # note the first time an aspect crosses the saturation line
         if (
@@ -523,6 +528,8 @@ def _acquire(
     if exit_reason is None:
         if approved.is_empty:
             exit_reason = "no_sources"
+        elif fetch_ctx.limits_hit and len(chunks) == already:
+            exit_reason = min(fetch_ctx.limits_hit)  # not "nothing found": there was no room
         elif fetch_ctx.page_tally["failed"] and not chunks and not handoffs:
             exit_reason = "sources_unreachable"  # e.g. no network; a rerun tries them again
         elif busy and len(chunks) == already:

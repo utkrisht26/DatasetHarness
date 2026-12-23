@@ -341,8 +341,15 @@ def _cmd_make(args: argparse.Namespace) -> int:
         for note in dict.fromkeys(notes):
             print(f"  note:      {note}")
     if result.outcome == "paused":
-        print("  Run the same command again to continue; nothing finished is lost.")
+        print(f"  Run {_continue_with(args)} to continue; nothing finished is lost.")
     return _EXIT_FOR.get(result.outcome, EXIT_FAILED)
+
+
+def _continue_with(args: argparse.Namespace) -> str:
+    """What picks a stopped run up again; --fresh once more would throw it away."""
+    if getattr(args, "fresh", False):
+        return "the same command again without --fresh"
+    return "the same command again"
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
@@ -850,7 +857,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {where}: {error['msg']}", file=sys.stderr)
         return EXIT_FAILED
     except KeyboardInterrupt:
-        print("\n[adh] interrupted; run the same command again to continue", file=sys.stderr)
+        print(f"\n[adh] interrupted; run {_continue_with(args)} to continue", file=sys.stderr)
         return EXIT_INTERRUPTED
 
 

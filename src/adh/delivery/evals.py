@@ -200,7 +200,8 @@ def _iter_shard_rows(dataset_dir: Path) -> tuple[list[tuple[str, dict]], tuple[s
     for path, split in shards:
         suffix = path.suffix.lower()
         if suffix == ".jsonl":
-            for line in path.read_text(encoding="utf-8").splitlines():
+            # Not splitlines(): a text may hold a line separator that JSON leaves as it is.
+            for line in path.read_text(encoding="utf-8").split("\n"):
                 line = line.strip()
                 if line:
                     rows.append((split, json.loads(line)))

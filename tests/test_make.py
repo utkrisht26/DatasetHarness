@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -15,6 +16,7 @@ from adh.orchestration import make_dataset
 from tests.test_caption_pipeline import (
     COLOURS,
     REPO,
+    Down,
     _Agent,
     _colour,
     _picture,
@@ -88,6 +90,37 @@ def test_rejections_are_made_up_for_with_further_pictures(eyes, tmp_path):  # no
     assert _colour(result.build.records[0]) not in {"red", "green", "black"}
 
 
+def test_pictures_found_unfit_are_not_captioned_again(eyes, tmp_path):  # noqa: F811
+    """When all of the first batch was off topic, every round began with it once more."""
+    eyes.off_topic = set(COLOURS[:3])
+
+    result = _make(tmp_path, 1)
+
+    assert result.outcome == "complete" and result.rounds >= 1
+    assert len(eyes.captioned) == len(set(eyes.captioned))
+
+
+def test_records_lost_to_the_privacy_policy_are_made_up_for(eyes, tmp_path):  # noqa: F811
+    """They counted towards the target, so the pictures still at hand were left alone."""
+    caption = eyes.caption
+
+    def signed(colour):
+        reply = caption(colour)
+        if colour == "red":
+            said = json.loads(reply.content)
+            said["caption"] += " Write to bob.smith@example.com."
+            reply.content = json.dumps(said)
+        return reply
+
+    eyes.caption = signed
+    spec = _spec(3).model_copy(update={"pii_policy": "drop"})
+
+    result = _make(tmp_path, 3, spec=spec)
+
+    assert (result.outcome, result.records) == ("complete", 3)
+    assert result.build.counts["pii_dropped"] == 1
+
+
 def test_running_out_of_pictures_is_reported_as_short(eyes, tmp_path):  # noqa: F811
     eyes.off_topic = set(COLOURS[:4])
     agent = Agent()
@@ -111,6 +144,55 @@ def test_an_outage_pauses_and_the_same_command_finishes(eyes, tmp_path):  # noqa
     assert (done.outcome, done.records) == ("complete", 3)
     assert agent.discovered == 1  # the plan was kept
     assert len(eyes.captioned) == 3  # and so was the finished caption
+
+
+def test_a_picture_no_model_looked_at_is_not_used_up(eyes, tmp_path):  # noqa: F811
+    """After a hiccup between two pictures that worked, the run ended as short of pictures."""
+    caption, asked = eyes.caption, []
+
+    def hiccup(colour):
+        asked.append(colour)
+        if colour == "blue" and asked.count(colour) <= 3:  # every attempt at one seed
+            raise Down("overloaded")
+        return caption(colour)
+
+    eyes.caption = hiccup
+    result = _make(tmp_path, 3, library=Library(COLOURS[:3]))
+
+    assert asked.index("blue") < asked.index("green")
+    assert (result.outcome, result.records) == ("complete", 3)
+
+
+def test_a_kill_while_a_record_is_saved_costs_that_record_only(eyes, tmp_path):  # noqa: F811
+    """Half a line in the file of verified records used to break every later run."""
+    eyes.captioner_down_after = 2
+    assert _make(tmp_path, 3).outcome == "paused"
+    verified, state = tmp_path / "engine_b_verified.jsonl", tmp_path / "engine_b_state.json"
+    verified.write_text(verified.read_text()[:-40])
+    done = json.loads(state.read_text())
+    done["completed_seed_ids"].pop()  # it is marked done after the record is written
+    state.write_text(json.dumps(done))
+
+    eyes.captioner_down_after = None
+    result = _make(tmp_path, 3)
+
+    assert (result.outcome, result.records) == ("complete", 3)
+    assert len([json.loads(line) for line in verified.read_text().splitlines()]) == 3
+
+
+def test_pictures_out_of_reach_are_not_crossed_off(eyes, tmp_path, monkeypatch):  # noqa: F811
+    """One rerun from another folder used to leave the run short of pictures for good."""
+    monkeypatch.chdir(tmp_path)
+    eyes.captioner_down_after = 1
+    assert _make(Path("run"), 3, library=Library(COLOURS[:3])).outcome == "paused"
+    eyes.captioner_down_after = None
+
+    with monkeypatch.context() as elsewhere:
+        elsewhere.chdir("run")
+        with pytest.raises(FileNotFoundError, match="run from the folder"):
+            _make(tmp_path / "run", 3, library=Library(COLOURS[:3]))
+
+    assert _make(Path("run"), 3, library=Library(COLOURS[:3])).outcome == "complete"
 
 
 class BusyLibrary(Library):
@@ -142,6 +224,55 @@ def test_a_busy_source_pauses_the_run(eyes, tmp_path, serves):  # noqa: F811
     assert (done.outcome, done.records) == ("complete", 1)
 
 
+def test_new_searches_that_are_turned_away_are_not_an_answer(eyes, tmp_path):  # noqa: F811
+    """The old search was exhausted and the new ones met a busy library: that was "short"."""
+
+    class Resourceful(Agent):
+        def rediscover(self, spec, aspect, *, existing):
+            wall = existing.sources[0]
+            garden = replace(wall.candidate, source_id="a0:media:garden", locator="garden")
+            return replace(existing, sources=(wall, replace(wall, candidate=garden)))
+
+    only_red = BusyLibrary(serves=2, colours=("red",))
+    paused = _make(tmp_path, 2, agent=Resourceful(), library=only_red)
+    assert (paused.outcome, paused.records) == ("paused", 1)
+    assert "sources_unreachable" in paused.reason
+
+    assert _make(tmp_path, 2, agent=Resourceful()).outcome == "complete"
+
+
+class OfflineLibrary(Library):
+    """Every file has to be downloaded, and the network can be down for it."""
+
+    def __init__(self, *, searches: bool):
+        super().__init__()
+        self.hits = [replace(hit, content=None) for hit in self.hits]
+        self.searches, self.online = searches, False
+
+    def search(self, query, **kwargs):  # what the composite returns when every source fails
+        return super().search(query, **kwargs) if self.online or self.searches else []
+
+    def download(self, hit):
+        if not self.online:
+            raise ConnectionError("network is unreachable")
+        yield _picture(hit.media_id)
+
+
+@pytest.mark.parametrize(
+    ("searches", "outcome", "said"),
+    [(True, "paused", "network is unreachable"), (False, "no_sources", "")],
+)
+def test_the_same_command_recovers_from_a_lost_network(eyes, tmp_path, searches, outcome, said):  # noqa: F811
+    """The source was marked as read, so every later run found nothing without looking."""
+    library = OfflineLibrary(searches=searches)
+    lost = _make(tmp_path, 1, library=library)
+    assert lost.outcome == outcome and said in " ".join(lost.notes)
+
+    library.online = True
+
+    assert _make(tmp_path, 1, library=library).outcome == "complete"
+
+
 def test_a_larger_target_continues_the_same_run(eyes, tmp_path):  # noqa: F811
     _make(tmp_path, 1)
 
@@ -158,6 +289,35 @@ def test_a_different_question_needs_a_fresh_start(eyes, tmp_path):  # noqa: F811
     with pytest.raises(JobSpecError, match="different description.*--fresh"):
         _make(tmp_path, 1, spec=other)
     assert _make(tmp_path, 1, spec=other, fresh=True).outcome == "complete"
+
+
+def test_a_fresh_start_forgets_the_old_records(eyes, tmp_path):  # noqa: F811
+    """The new dataset was made of the old one's records, and called complete."""
+    before = _make(tmp_path, 2)
+    boats = _spec(2).model_copy(update={"description": "pictures of boats"})
+    eyes.off_topic = set(map(_colour, before.build.records))
+
+    after = _make(tmp_path, 2, spec=boats, fresh=True)
+
+    assert after.outcome == "complete"
+    assert not eyes.off_topic & set(map(_colour, after.build.records))
+
+
+def test_a_fresh_start_stays_fresh_when_it_is_interrupted(eyes, tmp_path):  # noqa: F811
+    _make(tmp_path, 1)
+    boats = _spec(1).model_copy(update={"description": "pictures of boats"})
+
+    class Interrupted(Agent):
+        def discover(self, spec, work_dir):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _make(tmp_path, 1, spec=boats, fresh=True, agent=Interrupted())
+    agent = Agent()
+
+    assert _make(tmp_path, 1, spec=boats, agent=agent).outcome == "complete"
+    assert agent.discovered == 1  # the old plan was not taken for the new job's
+    assert len(eyes.captioned) == 2
 
 
 def test_declined_sources_stay_declined_after_a_restart(eyes, tmp_path):  # noqa: F811
@@ -253,6 +413,59 @@ def test_exit_codes_tell_done_short_and_paused_apart(eyes, cli, monkeypatch, tmp
     eyes.judge_down = True
     eyes.off_topic = set()
     assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "c")]) == 4
+
+
+@pytest.mark.parametrize("megabytes, records", [(0.6, 1), (1.5, 0)])
+def test_no_room_for_pictures_is_not_no_pictures(eyes, tmp_path, megabytes, records):  # noqa: F811
+    """It read "no further assets could be found", or without any "no source could be fetched"."""
+    library = Library()
+    padding = bytes(int(megabytes * 1024 * 1024))
+    library.hits = [replace(hit, content=hit.content + padding) for hit in library.hits]
+    spec = _spec(3)
+    spec.limits.max_storage_mb = 1
+
+    full = _make(tmp_path, 3, spec=spec, library=library)
+    spec.limits.max_storage_mb = 50
+    raised = _make(tmp_path, 3, spec=spec, library=library)
+
+    assert (full.outcome, full.records) == ("paused", records)
+    assert "raise limits.max_storage_mb" in full.reason
+    assert raised.outcome == "complete"
+
+
+def test_a_used_up_limit_says_that_it_has_to_be_raised(eyes, tmp_path):  # noqa: F811
+    """Only "run it again" was said, and that stopped at once, however often it was done."""
+    caption = eyes.caption
+
+    def metered(colour):
+        reply = caption(colour)
+        reply.usage_metadata = {"input_tokens": 90, "output_tokens": 10, "total_tokens": 100}
+        return reply
+
+    eyes.caption = metered
+    spec = _spec(3)
+    spec.limits.max_llm_tokens = 50
+
+    for _ in range(2):
+        paused = _make(tmp_path, 3, spec=spec)
+        assert (paused.outcome, paused.records) == ("paused", 1)
+        assert "raise limits.max_llm_tokens" in paused.reason
+    spec.limits.max_llm_tokens = 5000
+    assert _make(tmp_path, 3, spec=spec).outcome == "complete"
+
+
+def test_continuing_after_fresh_means_without_it(eyes, cli, monkeypatch, tmp_path, capsys):  # noqa: F811
+    """ "The same command" starts over, and lost the work it was promised to keep."""
+    _ready(monkeypatch, cli)
+    command = ["make", str(_yaml(tmp_path)), "--yes", "--work-dir", str(tmp_path / "w")]
+    eyes.captioner_down_after = 1
+
+    assert cli.main([*command, "--fresh"]) == 4
+    assert "again without --fresh to continue" in capsys.readouterr().out
+    eyes.captioner_down_after = None
+    assert cli.main(command) == 0
+    assert "--fresh" not in capsys.readouterr().out
+    assert len(eyes.captioned) == 2
 
 
 def test_nothing_starts_when_a_model_is_missing(cli, monkeypatch, tmp_path, capsys):

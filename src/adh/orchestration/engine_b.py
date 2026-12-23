@@ -31,6 +31,7 @@ from adh.contract import (
     JobSpec,
     Record,
     RecordValidationError,
+    SourceChannel,
     check_job_spec,
     get_verifier_hook,
     is_media_modality,
@@ -104,6 +105,7 @@ class EngineBResult:
     counts: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     quality_report: DatasetQualityReport | None = None  # offline quality card (§4.2)
+    left_open: int = 0  # seeds passed over because a model did not answer; a rebuild retries them
 
     @property
     def n_records(self) -> int:
@@ -190,10 +192,12 @@ def run_engine_b(
         progress.add(cand)
     if kept:
         notes.append(f"resumed: {len(kept)} verified candidate(s) from prior run")
-    if resume and not kept and state.completed_seed_ids and not state.counters.get("generated"):
+    decided = any(n for name, n in state.counters.items() if name != "generation_errors")
+    if resume and not kept and state.completed_seed_ids and not decided:
         # A prior build marked seeds complete but generated nothing — the signature of a
         # transient provider outage swallowed inside the generator. Bookkeeping without
-        # work must not strand the run: clear it so this build regenerates.
+        # work must not strand the run: clear it so this build regenerates. (Inputs the
+        # model looked at and skipped are work: they stay done.)
         stranded = len(state.completed_seed_ids)
         state.completed_seed_ids.clear()
         notes.append(
@@ -202,28 +206,40 @@ def run_engine_b(
         )
         _save_bstate(work, state)
 
-    # ---- generate -> verify (metered, limit-bounded, resumable) ----
-    exit_reason = _generate_and_verify(
-        seeds,
-        spec=spec,
-        generator=generator,
-        router=router,
-        novelty=novelty,
-        store=store,
-        state=state,
-        kept=kept,
-        verified_path=verified_path,
-        breaker=breaker,
-        work=work,
-        clock_seconds=clock_seconds,
-        progress=progress,
-    )
+    # ---- generate -> verify (metered, limit-bounded, resumable), then
+    # ---- curate (PII policy + per-shard dedup + decontaminate) -> records ----
+    while True:
+        exit_reason = _generate_and_verify(
+            seeds,
+            spec=spec,
+            generator=generator,
+            router=router,
+            novelty=novelty,
+            store=store,
+            state=state,
+            kept=kept,
+            verified_path=verified_path,
+            breaker=breaker,
+            work=work,
+            clock_seconds=clock_seconds,
+            progress=progress,
+        )
+        curation_notes: list[str] = []
+        records, accepted_aspects, dead, dup_count, pii_stats = _curate(
+            kept, spec=spec, schema=schema, schema_base_dir=schema_base_dir, notes=curation_notes
+        )
+        if exit_reason is not None or len(records) >= target or not progress.reached():
+            break
+        # Curation took verified records out, e.g. for personal data: make up for them.
+        progress.target += target - len(records)
     notes.extend(state.notes)
     if state.outage:
         notes.append(
             f"stopped because a model was unavailable: {state.outage}. Finished records are "
-            "kept; run the same command again to continue"
+            "kept; run the same command again, without --fresh, to continue"
         )
+    elif state.left_open:
+        notes.append(f"{state.left_open} seed(s) left for a later build: a model did not answer")
     skipped = state.counters.get("skipped_grounding", 0)
     if skipped and media:
         notes.append(
@@ -242,10 +258,7 @@ def run_engine_b(
             "tier — check provider health and ADH_GENERATOR_MODELS"
         )
 
-    # ---- curate (PII policy + per-shard dedup + decontaminate) -> records ----
-    records, accepted_aspects, dead, dup_count, pii_stats = _curate(
-        kept, spec=spec, schema=schema, schema_base_dir=schema_base_dir, notes=notes
-    )
+    notes.extend(curation_notes)
     _write_dead_letter(dead_letter_path, dead)
 
     if exit_reason is None:
@@ -321,6 +334,7 @@ def run_engine_b(
         counts=counts,
         notes=notes,
         quality_report=quality,
+        left_open=state.left_open,
     )
 
 
@@ -345,6 +359,7 @@ def _generate_and_verify(
     total = len(seeds)
     media = is_media_modality(spec.modality)
     covered = _Covered(kept)
+    state.left_open = 0
     outages = 0  # consecutive seeds lost to a model outage
     done_before = sum(1 for s in seeds if s.seed_id in state.completed_seed_ids)
     logger.info(
@@ -409,6 +424,7 @@ def _generate_and_verify(
             continue
         except ModelUnavailableError as exc:
             outages += 1
+            state.left_open += 1
             logger.warning("seed %s left for later: %s", seed.seed_id, exc)
             if exc.kind is Outage.PERMANENT or outages >= MAX_CONSECUTIVE_OUTAGES:
                 state.outage = str(exc)
@@ -599,11 +615,16 @@ def load_corpus(work: Path, store: CorpusStore) -> tuple[list[CorpusChunk], list
         if kind == "chunk":
             preview = ""
             uri = row.get("content_uri", "")
-            if uri and store.exists(uri):
-                try:
-                    preview = store.get(uri).strip()[:280]
-                except (OSError, UnicodeDecodeError, ValueError):
-                    preview = ""  # binary/media URIs carry no text preview
+            is_media = row.get("source_channel") == SourceChannel.MEDIA.value
+            if uri and not (Path(uri).exists() if is_media else store.exists(uri)):
+                # Without a text, a model would write from memory and cite the page all the
+                # same; without its picture, a seed would be crossed off unseen.
+                raise FileNotFoundError(
+                    f"the source file {uri} is gone, though {manifest} lists it; run from the "
+                    "folder the run was started in, put the file back, or start over"
+                )
+            if uri and not is_media:
+                preview = store.get(uri).strip()[:280]
             chunks.append(CorpusChunk.from_manifest_row(row, text_preview=preview))
         elif kind == "handoff":
             handoffs.append(
@@ -630,7 +651,9 @@ class _BState:
     base_metrics: RunMetrics = field(default_factory=RunMetrics)  # spend carried across resumes
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     notes: list[str] = field(default_factory=list)
-    outage: str = ""  # why this build stopped early; not carried into the next one
+    # Why this build stopped early, and the seeds it passed over; not carried into the next one.
+    outage: str = ""
+    left_open: int = 0
     _usage: UsageTracker = field(default_factory=UsageTracker, repr=False)
     _already: TokenUsage = field(default_factory=TokenUsage, repr=False)
 
@@ -691,7 +714,14 @@ def _load_verified(path: Path) -> list[tuple[Candidate, Verdict]]:
     out: list[tuple[Candidate, Verdict]] = []
     if not path.exists():
         return out
-    for line in path.read_text(encoding="utf-8").splitlines():
+    text = path.read_text(encoding="utf-8")
+    whole = text[: text.rfind("\n") + 1]
+    if whole != text:
+        # A kill cut the last record short. Its seed was not marked done yet, so it is written
+        # again; the half line has to go, or the next record would be appended to it.
+        logger.warning("%s ends in half a record; writing that one again", path)
+        atomic_write_text(path, whole)
+    for line in whole.splitlines():
         if not line.strip():
             continue
         row = json.loads(line)

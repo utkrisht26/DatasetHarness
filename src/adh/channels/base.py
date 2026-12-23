@@ -76,6 +76,8 @@ class FetchContext:
     acquired: frozenset[str] = frozenset()
     # WEB channel: what became of every page loaded, for the run's report.
     page_tally: Counter[str] = field(default_factory=Counter)
+    # Names in ``spec.limits`` that made a channel stop early, so that the run can say so.
+    limits_hit: set[str] = field(default_factory=set)
 
 
 @runtime_checkable

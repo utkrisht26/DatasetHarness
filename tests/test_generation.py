@@ -112,6 +112,15 @@ def test_seed_engine_zero_seeds():
 
 
 # --------------------------------------------------------------------- novelty gate
+def test_novelty_gate_reads_any_script():
+    """A question with no Latin letter had no words, and was dropped as nothing new."""
+    gate = NoveltyGate()
+
+    assert gate.is_novel("Как работает двигатель внутреннего сгорания?")
+    assert gate.is_novel("空はなぜ青いのですか?")
+    assert not gate.is_novel("как работает двигатель внутреннего сгорания")
+
+
 def test_novelty_gate_rejects_near_duplicate():
     gate = NoveltyGate(threshold=0.6, ngram=2)
     assert gate.is_novel("explain async macros at a basic level")

@@ -61,6 +61,7 @@ _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MAX_TOKENS = 700
 # Looking up what a judge quotes: words of four letters or more, most of them close together.
 _QUOTE_WORD_RE = re.compile(r"[^\W\d_]{4,}")
+_NO_QUOTE = "not in the source"  # what the prompts ask for where there is nothing to copy
 _QUOTE_WINDOW = 100
 _QUOTE_SHARE = 0.6
 _ANY_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
@@ -236,12 +237,13 @@ class LlmJuryPanel:
                 continue
             text = message_text(response)
             reply = _parse_reply(text, dimensions)
-            if reply is None:
+            # Marks for accuracy with no statement looked at are a failed reply as well.
+            if reply is None or (note == "checks" and not _checks(reply[1])):
                 logger.warning(
                     "judge %s dropped out of the panel: reply had no JSON object with all of "
                     "%s; reply head: %.200r",
                     model_id,
-                    list(dimensions),
+                    [*(["checks"] if note == "checks" else []), *dimensions],
                     text[:200],
                 )
                 continue
@@ -448,7 +450,7 @@ def _wrong_statements(payload: dict, source: str | None = None) -> dict[str, str
     found = {}
     for check in _checks(payload):
         claim, fact = str(check.get("claim", "")), str(check.get("fact", ""))
-        if _verdict(check) == "wrong":
+        if _verdict(check) != "right":  # "partly", from a model no schema holds to two words
             found[claim] = f'"{claim}" is wrong: {fact}'
         elif source and not _backed_by(source, claim, fact):
             found[claim] = f'"{claim}" is not in the source'
@@ -461,6 +463,8 @@ def _backed_by(source: str, claim: str, quote: str) -> bool:
     Asked to copy the words that support a claim, a small judge may copy the claim. This
     looks up the quote; what it means is for the judge to say.
     """
+    if quote.strip(" .\"'").lower().startswith(_NO_QUOTE):
+        return False  # even if the text has the word "source" in it, as any on springs does
     if not set(_numbers(f"{claim} {quote}")) <= set(_ANY_NUMBER_RE.findall(_plain(source))):
         return False
     words = set(_QUOTE_WORD_RE.findall(_plain(quote)))

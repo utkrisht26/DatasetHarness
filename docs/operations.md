@@ -61,7 +61,7 @@ builds the dataset, and tops it up until `target_size.records` is met. All state
 | 0 | The target was met |
 | 1 | It failed, or found no source; the message says why |
 | 3 | A dataset was delivered, but the sources ran out below the target |
-| 4 | Paused: a model stopped answering, every source was busy, or a limit was reached. The same command continues |
+| 4 | Paused: a model stopped answering, every source was busy, or a limit was reached. The same command continues, after a used-up limit once it is raised |
 | 130 | Interrupted with Ctrl-C. The same command continues |
 
 ### How the web is searched and read

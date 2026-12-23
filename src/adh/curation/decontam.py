@@ -32,7 +32,7 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+")  # letters and digits of any script
 _TEXT_KEYS = ("input", "output", "text", "question", "answer", "prompt", "completion")
 
 # Sane paraphrase-gate defaults when no spec config supplies them. 0.7 token-set

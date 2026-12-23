@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
 
 from adh.contract import SourceChannel
 from adh.corpus import LocalCorpusStore, offload
@@ -121,3 +124,20 @@ def test_lineage_synthesis_chunk_has_no_source_entity():
     chunk = _chunk(SourceChannel.SYNTHESIS, None, "cccc3333")
     lineage = build_lineage("j1", [chunk])
     assert all(e["type"] != "source" for e in lineage["entities"])
+
+
+def test_a_text_that_was_not_saved_whole_is_saved_again(tmp_path, monkeypatch):
+    """A kill half way left a shortened text, which the next run took for the real one."""
+    store = LocalCorpusStore(tmp_path)
+    write = Path.write_text
+
+    def killed(path, text, **kwargs):
+        write(path, text[:5], **kwargs)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(Path, "write_text", killed)
+    with pytest.raises(KeyboardInterrupt):
+        store.put("job", "the whole page")
+    monkeypatch.undo()
+
+    assert store.get(store.put("job", "the whole page")) == "the whole page"
