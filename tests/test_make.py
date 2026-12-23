@@ -224,6 +224,23 @@ def test_a_busy_source_pauses_the_run(eyes, tmp_path, serves):  # noqa: F811
     assert (done.outcome, done.records) == ("complete", 1)
 
 
+def test_new_searches_that_are_turned_away_are_not_an_answer(eyes, tmp_path):  # noqa: F811
+    """The old search was exhausted and the new ones met a busy library: that was "short"."""
+
+    class Resourceful(Agent):
+        def rediscover(self, spec, aspect, *, existing):
+            wall = existing.sources[0]
+            garden = replace(wall.candidate, source_id="a0:media:garden", locator="garden")
+            return replace(existing, sources=(wall, replace(wall, candidate=garden)))
+
+    only_red = BusyLibrary(serves=2, colours=("red",))
+    paused = _make(tmp_path, 2, agent=Resourceful(), library=only_red)
+    assert (paused.outcome, paused.records) == ("paused", 1)
+    assert "sources_unreachable" in paused.reason
+
+    assert _make(tmp_path, 2, agent=Resourceful()).outcome == "complete"
+
+
 class OfflineLibrary(Library):
     """Every file has to be downloaded, and the network can be down for it."""
 

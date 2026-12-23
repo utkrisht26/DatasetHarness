@@ -279,19 +279,25 @@ def _more_assets(run: _Run, result: EngineBResult, *, missing: int) -> tuple[boo
     before = _n_assets(run.work)
     keep_rate = max(_delivered(result) / max(before, 1), _MIN_KEEP_RATE)
     extra = max(2, math.ceil(missing / keep_rate))
-    acquired = run.acquire(plan, media_extra=extra)
-    if _n_assets(run.work) > before:
-        return True, None
-    if acquired.exit_reason not in _ACQUIRED:  # new searches would meet the same closed door
+
+    def found(plan: FetchPlan) -> tuple[bool, str | None]:
+        acquired = run.acquire(plan, media_extra=extra)
+        if _n_assets(run.work) > before:
+            return True, None
+        if acquired.exit_reason in _ACQUIRED:
+            return False, None
         run.notes.extend(note for note in acquired.notes if note not in run.notes)
         return False, _stopped("acquisition", acquired.exit_reason)
+
+    more, stopped = found(plan)
+    if more or stopped:  # new searches would meet the same closed door
+        return more, stopped
     everything = tuple(a.aspect_id for a in plan.aspects)
     merged, fresh, _dry = rediscover_thin(run.spec, plan, everything, run.agent, run.notes)
     if not fresh:
         return False, None
     save_plan(run.work, merged)
-    run.acquire(merged, media_extra=extra)
-    return _n_assets(run.work) > before, None
+    return found(merged)
 
 
 def _more_text(run: _Run, result: EngineBResult) -> str | None:
