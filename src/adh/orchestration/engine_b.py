@@ -691,7 +691,14 @@ def _load_verified(path: Path) -> list[tuple[Candidate, Verdict]]:
     out: list[tuple[Candidate, Verdict]] = []
     if not path.exists():
         return out
-    for line in path.read_text(encoding="utf-8").splitlines():
+    text = path.read_text(encoding="utf-8")
+    whole = text[: text.rfind("\n") + 1]
+    if whole != text:
+        # A kill cut the last record short. Its seed was not marked done yet, so it is written
+        # again; the half line has to go, or the next record would be appended to it.
+        logger.warning("%s ends in half a record; writing that one again", path)
+        atomic_write_text(path, whole)
+    for line in whole.splitlines():
         if not line.strip():
             continue
         row = json.loads(line)

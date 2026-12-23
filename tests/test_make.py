@@ -113,6 +113,23 @@ def test_an_outage_pauses_and_the_same_command_finishes(eyes, tmp_path):  # noqa
     assert len(eyes.captioned) == 3  # and so was the finished caption
 
 
+def test_a_kill_while_a_record_is_saved_costs_that_record_only(eyes, tmp_path):  # noqa: F811
+    """Half a line in the file of verified records used to break every later run."""
+    eyes.captioner_down_after = 2
+    assert _make(tmp_path, 3).outcome == "paused"
+    verified, state = tmp_path / "engine_b_verified.jsonl", tmp_path / "engine_b_state.json"
+    verified.write_text(verified.read_text()[:-40])
+    done = json.loads(state.read_text())
+    done["completed_seed_ids"].pop()  # it is marked done after the record is written
+    state.write_text(json.dumps(done))
+
+    eyes.captioner_down_after = None
+    result = _make(tmp_path, 3)
+
+    assert (result.outcome, result.records) == ("complete", 3)
+    assert len([json.loads(line) for line in verified.read_text().splitlines()]) == 3
+
+
 class BusyLibrary(Library):
     """Serves ``serves`` searches, then turns everybody away."""
 
