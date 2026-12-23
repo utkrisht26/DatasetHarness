@@ -175,8 +175,8 @@ with a target of 6 records (3 for clips). Every sample was read against its sour
 | Text, final code, three fresh runs in a row | 6/6 each, 29-39 min, 9-16 passages tried | of 18: 13 faithful, 3 loosely worded, 2 with a wrong detail |
 | Text, interrupted twice, then resumed | 6/6, nothing lost | ran out of passages at 4 and found more by itself |
 | Text, earlier code, four runs | 6/6 each, 24-38 min | led to the checks for repeats, figures and endings |
-| Images, three fresh runs in a row | 6/6 each, 16-27 min | of 18: 1 wrong, 1 with a doubtful detail |
-| Clips | 3/3, 15 min | all three captions fit |
+| Images, four fresh runs in a row, the last on final code | 6/6 each, 16-27 min | of 24: 1 wrong, 1 with a doubtful detail |
+| Clips, two runs, the last on final code | 3/3 each, 16 min | all six captions fit; two clips show the same creek |
 
 What still goes wrong: a detail turned around ("hard to detect by taste", where the source says only
 the taste gave a leak away), a cause added ("called castellum because ..."), and fitting questions
