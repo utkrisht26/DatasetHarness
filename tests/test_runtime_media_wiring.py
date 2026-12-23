@@ -1,8 +1,9 @@
 """Runtime MEDIA wiring — one :class:`CompositeMediaProvider` from what the host has.
 
 Whatever backends exist (API keys set, extras installed) compose into a single
-provider in priority order [Openverse → Pexels → direct-web → yt-dlp]; every
-absence is loud on stderr and none is fatal while another backend survives.
+provider in priority order [Open Images → Internet Archive → Commons → Openverse →
+Pexels → direct-web → yt-dlp]; every absence is loud on stderr and none is fatal while
+another backend survives.
 The keyless recipe (``examples/openverse_images.yaml``) validates too.
 """
 
@@ -39,7 +40,12 @@ def test_media_channel_is_a_composite_even_without_keys_or_extras(capsys):
     assert isinstance(media.provider, CompositeMediaProvider)
     names = _names(channels)
     # the zero-config backends always wire, in composite priority order
-    assert names[:3] == ["OpenImagesProvider", "CommonsMediaProvider", "OpenverseImageProvider"]
+    assert names[:4] == [
+        "OpenImagesProvider",
+        "InternetArchiveProvider",  # before Commons, which turns shared addresses away
+        "CommonsMediaProvider",
+        "OpenverseImageProvider",
+    ]
     # partial label matches come after every source that can match the query exactly
     assert names[-1] == "OpenImagesProvider" and media.provider.providers[-1].loose
     assert "DirectWebMediaProvider" in names
@@ -57,6 +63,7 @@ def test_pexels_joins_when_its_key_is_set(monkeypatch, capsys):
 
     assert names == [
         "OpenImagesProvider",
+        "InternetArchiveProvider",
         "CommonsMediaProvider",
         "OpenverseImageProvider",
         "PexelsMediaProvider",
@@ -78,7 +85,15 @@ def test_every_backend_absent_leaves_a_loud_gap_not_a_crash(monkeypatch, capsys)
 
     assert SourceChannel.MEDIA not in channels
     err = capsys.readouterr().err.lower()
-    for backend in ("open-images", "commons", "openverse", "pexels", "direct-web", "yt-dlp"):
+    for backend in (
+        "open-images",
+        "internet-archive",
+        "commons",
+        "openverse",
+        "pexels",
+        "direct-web",
+        "yt-dlp",
+    ):
         assert backend in err
 
 

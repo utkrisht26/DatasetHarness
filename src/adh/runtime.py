@@ -101,11 +101,12 @@ def _find_module(name: str) -> bool:
 def _live_media_providers() -> tuple[list, list[str]]:
     """Every media backend this host can serve, in composite priority order.
 
-    Open Images (keyless, no quota, labels checked by people) → Wikimedia Commons
-    (keyless) → Openverse (keyless, tiny quota) → Pexels (``PEXELS_API_KEY``) →
-    direct-web harvest over the live search port → yt-dlp (``webvideo`` extra) → Open
-    Images again, now accepting partial matches. Each absence becomes a loud gap entry,
-    never an exception: a partial stack beats none.
+    Open Images (keyless, no quota, labels checked by people) → Internet Archive (keyless
+    video) → Wikimedia Commons (keyless, but turns shared addresses away much of the time) →
+    Openverse (keyless, tiny quota) → Pexels (``PEXELS_API_KEY``) → direct-web harvest over
+    the live search port → yt-dlp (``webvideo`` extra) → Open Images again, now accepting
+    partial matches. Each absence becomes a loud gap entry, never an exception: a partial
+    stack beats none.
     """
     providers: list = []
     gaps: list[str] = []
@@ -119,6 +120,14 @@ def _live_media_providers() -> tuple[list, list[str]]:
         last_resort.append(OpenImagesProvider(loose=True))
     except Exception as exc:
         gaps.append(f"media/open-images unavailable: {exc}")
+    try:
+        from adh.channels.media.internet_archive import InternetArchiveProvider
+
+        if not _find_module("httpx"):
+            raise ImportError("install the media extra (`uv sync --extra media`)")
+        providers.append(InternetArchiveProvider())
+    except Exception as exc:
+        gaps.append(f"media/internet-archive unavailable: {exc}")
     try:
         from adh.channels.media.commons import CommonsMediaProvider
 

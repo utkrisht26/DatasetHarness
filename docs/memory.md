@@ -4,7 +4,7 @@
 > or as a new contributor. It records what is done, what is open, and exactly where work stopped.
 > Update the "Last updated" line and the relevant sections whenever you finish a chunk of work.
 
-**Last updated:** 2026-12-22
+**Last updated:** 2026-12-23
 **Active branch:** `claude/admiring-mayer-bnf297` (pushed to `origin`; no PR opened)
 **Remote:** `github.com/utkrisht26/DatasetHarness`
 **Frontend:** separate repo at `../adh-frontend` (React + Vite operator console, last commit "complete phase 2 operator console")
@@ -112,6 +112,18 @@ text and for images with captions, and never ships filler.
   Wikimedia Commons (also video, as WebM), Openverse (`src/adh/channels/media/`). A busy or
   exhausted source is dropped for the run; the only one left is waited for, up to five minutes,
   and if it stays busy the run pauses (exit 4). Commons limits shared cloud addresses heavily.
+- **A second keyless source of video** (`channels/media/internet_archive.py`): the 23,946 Flickr
+  clips of the Internet Archive's `flickrvideo` collection, asked before Commons. All are under
+  version 2.0 licences, so a spec must allow `CC-BY-2.0` or `CC-BY-SA-2.0`. The rest of the Archive
+  was left out: a search for "rain" there offers a cartoon and a cinema film as public domain. The
+  PeerTube index was left out too: half of what it has for "rain" is cartoon ponies. Learned: the same
+  search gives another order each time, so all matches are fetched and ranked here; the Archive's
+  own copies are 640 pixels wide, which the video schema refuses, so the original is taken; a
+  search costs one request per clip looked at, about 3 a second, kept in `~/.cache/adh`.
+- **A source is narrowed to the job before it is asked** (`for_job`, as for web search). One
+  without a usable licence is left out, or it would count as "another source" and Commons, then
+  really the only one, would not be waited for. And a query without hits while a source is busy no
+  longer ends discovery: the next query may well have some.
 - **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop,
   searches side by side over keyless engines (`search/keyless.py`), nothing asked twice.
 - **A page keeps its sentences whole** (`channels/web/internal/pruning.py`). Crawl4AI's filter also
@@ -200,8 +212,8 @@ specs must set `generation_params.max_tokens: 16384`. It is slow: about 3 to 4 m
 8. **`cost_usd` is always null** for OpenRouter responses, so `limits.max_cost_usd` can never trip. Read cost from the provider's usage payload or a price table.
 9. **Bigger runs:** the free MiniMax model works but is slow (~3–4 min per real generation) and judges its own output. A paid or faster model, and a second judge family, are the next lever after crawl quality.
 10. **No frontend tests**, and the frontend repo has no CI.
-11. **Media:** a keyless source of *video* (images have three); more Open Images than the 41,620 indexed photos (the
-    training split has 9 million); a live Pexels run needs `PEXELS_API_KEY`.
+11. **Media:** more clips than the 7,435 under CC BY or BY-SA at the Internet Archive; more Open Images than
+    the 41,620 indexed photos (the training split has 9 million); a live Pexels run needs `PEXELS_API_KEY`.
 12. Publishing has **no HTTP route** by design (uploads need an auth layer); CLI only.
 
 ---

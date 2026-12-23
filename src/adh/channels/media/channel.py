@@ -23,7 +23,7 @@ from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 
 from adh.channels.base import FetchContext, make_chunk_id
-from adh.contract import DiscoveryConstraints, SourceChannel, resolved_media_types
+from adh.contract import SourceChannel, resolved_media_types
 from adh.contract.licenses import normalize_license
 from adh.corpus.models import CorpusChunk
 from adh.corpus.store import PREVIEW_CHARS
@@ -33,7 +33,7 @@ from adh.media.probe import MediaProbeError, MediaProbeResult, probe_media
 from adh.provenance import approx_token_count
 
 from .composite import provider_for
-from .provider import MediaHit, MediaProvider
+from .provider import MediaHit, MediaProvider, is_temporal, within_limits
 from .staging import MediaStagingStore, StagedClip, StorageBudgetExceeded
 
 logger = logging.getLogger(__name__)
@@ -72,11 +72,6 @@ def _ext_for(hit: MediaHit) -> str:
     if "." in path and path.rsplit(".", 1)[1].lower() in _IMAGE_URL_EXTS:
         return path.rsplit(".", 1)[1].lower()
     return "jpg"
-
-
-def _is_temporal(hit: MediaHit) -> bool:
-    """Duration-style bounds are meaningful only for temporal media."""
-    return hit.media_type == "video" or (hit.duration_s or 0.0) > 0
 
 
 @dataclass
@@ -124,7 +119,7 @@ class MediaChannel:
                     sorted(wanted),
                 )
                 continue
-            if not _passes_filters(hit, constraints):
+            if not within_limits(hit, constraints):
                 continue
             if not license_ok(hit.license, ctx.spec):
                 refused[normalize_license(hit.license)] += 1
@@ -174,7 +169,7 @@ class MediaChannel:
                 is_video = measured.media_type == "video"
                 ext = measured.container if is_video else _EXT_FOR_TYPE[measured.media_type]
                 staging.write_meta(clip, meta | _measured_meta(hit, ext))
-                if not _passes_filters(hit, constraints):
+                if not within_limits(hit, constraints):
                     continue
 
             preview = _preview(hit)
@@ -193,7 +188,7 @@ class MediaChannel:
                     fetched_at=ctx.clock(),
                     discovered_via=source.candidate.discovered_via,
                     media_format=ext,
-                    duration_s=hit.duration_s if _is_temporal(hit) else None,
+                    duration_s=hit.duration_s if is_temporal(hit) else None,
                     width=hit.width or None,
                     height=hit.height or None,
                     n_bytes=clip.bytes,
@@ -225,7 +220,7 @@ def _measure(clip: StagedClip) -> MediaProbeResult | None:
 
 def _measured_meta(hit: MediaHit, ext: str) -> dict:
     return {
-        "duration_s": hit.duration_s if _is_temporal(hit) else None,
+        "duration_s": hit.duration_s if is_temporal(hit) else None,
         "width": hit.width or None,
         "height": hit.height or None,
         "format": ext,
@@ -242,21 +237,3 @@ def _query_of(locator: str) -> str:
 def _preview(hit: MediaHit) -> str:
     parts = [part for part in (hit.title, ", ".join(hit.tags)) if part]
     return ", ".join(parts)[:PREVIEW_CHARS]
-
-
-def _passes_filters(hit: MediaHit, c: DiscoveryConstraints) -> bool:
-    if _is_temporal(hit):
-        if c.media_min_duration_s is not None and hit.duration_s < c.media_min_duration_s:
-            return False
-        if c.media_max_duration_s is not None and hit.duration_s > c.media_max_duration_s:
-            return False
-    if c.media_orientation and hit.width and hit.height:
-        if _orientation(hit.width, hit.height) != c.media_orientation:
-            return False
-    return True
-
-
-def _orientation(width: int, height: int) -> str:
-    if width == height:
-        return "square"
-    return "landscape" if width > height else "portrait"

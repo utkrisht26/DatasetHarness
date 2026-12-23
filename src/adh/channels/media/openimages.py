@@ -37,7 +37,7 @@ _IMAGES_URL = f"{_INDEX_ROOT}/2018_04/{_SPLIT}/{_SPLIT}-images-with-rotation.csv
 _IMAGE_URL = "https://s3.amazonaws.com/open-images-dataset/" + _SPLIT + "/{image_id}.jpg"
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
-_FILLER = frozenset("a an and at by for from in of on the to with".split())
+FILLER = frozenset("a an and at by for from in of on the to with".split())
 _CHUNK = 64 * 1024
 _MAX_TAGS = 12
 
@@ -109,7 +109,7 @@ class OpenImagesProvider:
             " WHERE p.image_id = ? ORDER BY c.name LIMIT ?",
             (image_id, _MAX_TAGS),
         ).fetchall()
-        license_ = _license_from_url(license_url)
+        license_ = license_from_url(license_url)
         credit = f'"{title or "Untitled"}" by {author or "unknown author"}'
         return MediaHit(
             media_id=f"openimages:{image_id}",
@@ -204,10 +204,10 @@ class OpenImagesProvider:
 
 
 def _words(text: str) -> frozenset[str]:
-    return frozenset(_singular(word) for word in _WORD_RE.findall(text.lower()))
+    return frozenset(singular(word) for word in _WORD_RE.findall(text.lower()))
 
 
-def _singular(word: str) -> str:
+def singular(word: str) -> str:
     """Enough for matching class names; both sides go through it."""
     if word.endswith("ies") and len(word) > 4:
         return word[:-3] + "y"
@@ -227,7 +227,7 @@ def _match_classes(
     most specific names count: "red panda in a tree" gives "Red panda" and "Tree" but not
     "Panda", which is a different animal.
     """
-    wanted = _words(query) - _FILLER
+    wanted = _words(query) - FILLER
     by_name: dict[frozenset[str], list[str]] = defaultdict(list)
     for label, _name, words in classes:
         if words and words <= wanted:
@@ -237,7 +237,7 @@ def _match_classes(
     return [by_name[words] for words in specific], covered == wanted
 
 
-def _license_from_url(url: str) -> str:
+def license_from_url(url: str) -> str:
     """``https://creativecommons.org/licenses/by/2.0/`` -> ``CC-BY-2.0``."""
     match = re.search(r"creativecommons\.org/licenses/([a-z-]+)/([\d.]+)", url or "")
     return f"CC-{match.group(1).upper()}-{match.group(2)}" if match else "unknown"

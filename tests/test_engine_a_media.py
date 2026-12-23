@@ -166,4 +166,4 @@ def test_backends_without_licences_are_not_searched_for_a_spec_that_refuses_them
 
     assert len(provider_for(composite, _spec()).search("cat", limit=5)) == 1
     opted_in = _spec(discovery={"channels": ["media"], "allow_unknown_licenses": True})
-    assert provider_for(composite, opted_in) is composite
+    assert provider_for(composite, opted_in).providers == composite.providers

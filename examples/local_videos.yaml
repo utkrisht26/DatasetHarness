@@ -4,9 +4,9 @@
 #   uv sync --extra media --extra agents --extra deliver
 #   uv run adh make examples/local_videos.yaml
 #
-# Clips come from Wikimedia Commons, which needs no key, as WebM of at most 1080p. The models
-# look at four frames spread over each clip, so captions describe what is seen and what changes
-# between those frames, not fast motion.
+# Clips come from Flickr by way of the Internet Archive, and from Wikimedia Commons, at most
+# 1080p. Neither needs a key. The models look at four frames spread over each clip, so captions
+# describe what is seen and what changes between those frames, not fast motion.
 
 name:              "local-videos"
 description:       "Short clips of moving water in nature: ocean waves, waterfalls, rivers and rain."
@@ -27,8 +27,9 @@ discovery:
   channels:       ["media"]
   constraints:    { media_min_duration_s: 2, media_max_duration_s: 30 }
 
+# The Flickr clips are CC BY 2.0 and CC BY-SA 2.0; leave those out and that source is not used.
 # Most clips on Commons are CC BY-SA, which asks that what is built on them is shared alike.
-allowed_licenses:  ["CC-BY-SA-4.0", "CC-BY-SA-3.0", "CC-BY-4.0", "CC-BY-3.0", "CC0-1.0", "public-domain"]
+allowed_licenses:  ["CC-BY-2.0", "CC-BY-SA-2.0", "CC-BY-SA-3.0", "CC-BY-SA-4.0", "CC-BY-3.0", "CC-BY-4.0", "CC0-1.0", "public-domain"]
 output_license:    "CC-BY-SA-4.0"
 
 generator_models:  ["ollama:qwen3-vl:4b-instruct"]

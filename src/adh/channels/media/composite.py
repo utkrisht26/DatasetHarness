@@ -53,8 +53,9 @@ class CompositeMediaProvider:
     """Ordered fan-out wrapper; ``providers[0]`` wins ties and dedupe races."""
 
     providers: list[MediaProvider] = field(default_factory=list)
-    # id of a backend that is out for the run -> why
-    _out_of_quota: dict[int, str] = field(
+    # class of a source that is out for the run -> why; the same source narrowed to a job is
+    # another object, and just as busy
+    _out_of_quota: dict[type, str] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
     # url-key → backend that produced the hit; repopulated on every search.
@@ -69,15 +70,20 @@ class CompositeMediaProvider:
             out = out | frozenset(getattr(provider, "supported_media_types", frozenset()))
         return out
 
-    def licensed_only(self) -> CompositeMediaProvider:
-        """The same backends without those that never state a licence.
+    def for_job(self, spec: JobSpec) -> CompositeMediaProvider:
+        """The same backends, each narrowed to the job, without those that have nothing for it.
 
-        For a spec that refuses unknown licences: everything they find would be thrown
-        away, after crawling page after page for it.
+        A backend that never states a licence is one of them when the spec refuses unknown
+        licences: everything it finds would be thrown away, after crawling page after page.
+        Leaving it in would also hide that another source is the only one left.
         """
-        view = CompositeMediaProvider(
-            [p for p in self.providers if getattr(p, "states_licenses", True)]
-        )
+        usable = [
+            p
+            for p in self.providers
+            if spec.discovery.allow_unknown_licenses or getattr(p, "states_licenses", True)
+        ]
+        narrowed = [p.for_job(spec) if hasattr(p, "for_job") else p for p in usable]
+        view = CompositeMediaProvider([p for p in narrowed if p is not None])
         view._out_of_quota = self._out_of_quota
         return view
 
@@ -92,9 +98,9 @@ class CompositeMediaProvider:
         # capability fan-out: don't spend irrelevant backends
         capable = [p for p in self.providers if wanted is None or wanted & _types_of(p)]
         for provider in capable:
-            if id(provider) in self._out_of_quota:
+            if type(provider) in self._out_of_quota:
                 continue
-            others = [p for p in capable if p is not provider and id(p) not in self._out_of_quota]
+            others = [p for p in capable if p is not provider and type(p) not in self._out_of_quota]
             try:
                 hits = _ask(
                     provider,
@@ -104,7 +110,7 @@ class CompositeMediaProvider:
                     media_types=media_types,
                 )
             except SourceExhaustedError as exc:
-                self._out_of_quota[id(provider)] = f"{type(provider).__name__}: {exc}"
+                self._out_of_quota[type(provider)] = f"{type(provider).__name__}: {exc}"
                 logger.warning(
                     "media provider %s is out for this run: %s", type(provider).__name__, exc
                 )
@@ -128,7 +134,7 @@ class CompositeMediaProvider:
                 merged.append(hit)
                 if len(merged) >= limit:
                     return merged
-        out = [self._out_of_quota[id(p)] for p in capable if id(p) in self._out_of_quota]
+        out = [self._out_of_quota[type(p)] for p in capable if type(p) in self._out_of_quota]
         if out and not merged:
             raise SourceExhaustedError("; ".join(out))
         return merged
@@ -166,6 +172,4 @@ def _ask(
 
 def provider_for(provider: MediaProvider, spec: JobSpec) -> MediaProvider:
     """``provider`` narrowed to what ``spec`` can use at all."""
-    if isinstance(provider, CompositeMediaProvider) and not spec.discovery.allow_unknown_licenses:
-        return provider.licensed_only()
-    return provider
+    return provider.for_job(spec) if isinstance(provider, CompositeMediaProvider) else provider

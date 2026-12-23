@@ -172,10 +172,10 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 
 Specs with `modality: "image"` or `"video"` collect real media assets instead of text about
 the topic. A vision model looks at each picture or clip and writes the caption, and two others look
-again to check it; one confirmed mistake drops the caption. Pictures come from Open Images,
-Wikimedia Commons and Openverse without a key, and from Pexels, the open web and yt-dlp when those
-are set up. The result opens directly in Hugging Face's `imagefolder` loader, or in the LTX-Video
-trainer. See the [media guide](./docs/media.md).
+again to check it; one confirmed mistake drops the caption. Without a key, pictures come from Open
+Images, Wikimedia Commons and Openverse, and clips from the Internet Archive and Wikimedia Commons.
+Pexels, the open web and yt-dlp are used when they are set up. The result opens directly in Hugging
+Face's `imagefolder` loader, or in the LTX-Video trainer. See the [media guide](./docs/media.md).
 
 ## Engineering
 
