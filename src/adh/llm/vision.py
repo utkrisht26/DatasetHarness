@@ -1,12 +1,16 @@
 """Turn a staged image or clip into what a vision model can look at.
 
-Everything becomes one or more small JPEGs in ``image_url`` message parts, the form every
-LangChain chat model accepts. Downscaling is not only about cost: a 4000 px original can
-overflow a local model's context window, and the extra pixels do not change a caption.
+Everything becomes one small JPEG in an ``image_url`` message part, the form every LangChain
+chat model accepts. Downscaling is not only about cost: a 4000 px original can overflow a local
+model's context window, and the extra pixels do not change a caption.
 
-Prompts put the visual parts **first** and the task text after them. The captioner and a
-judge running on the same model then share the image as a common prompt prefix, so the
-second look reuses the first one's work (on a CPU that saves about 30 seconds an image).
+A clip becomes a sheet of four frames, two by two. Sent one by one they cost a local
+qwen3-vl:4b four times as much, three minutes a look: it reads at least 1,000 tokens from any
+picture, however small, and a whole sheet is no more than that.
+
+Prompts put the picture **first** and the task text after it. The captioner and a judge
+running on the same model then share it as a common prompt prefix, so the second look reuses
+the first one's work (on a CPU that saves about 30 seconds an image).
 """
 
 from __future__ import annotations
@@ -19,9 +23,9 @@ from pathlib import Path
 from adh.media.probe import probe_media
 
 IMAGE_MAX_SIDE = 768
-# Frames are smaller because there are several of them.
-FRAME_MAX_SIDE = 448
+FRAME_MAX_SIDE = 576  # four of them make a picture of up to 1,000 tokens
 FRAME_COUNT = 4
+_GAP = 8  # between the frames of a sheet
 _JPEG_QUALITY = 88
 
 
@@ -34,35 +38,52 @@ class View:
     """An asset as a model sees it."""
 
     medium: str  # the word for it in prompts: "image", "video" or "animation"
-    parts: tuple[dict, ...]  # image_url message parts: one image, or frames in time order
+    parts: tuple[dict, ...]  # image_url message parts
+    frames: int = 1  # how many moments the picture shows, in reading order
 
 
 def look_at(path: str | Path) -> View:
-    """The asset as message parts: one image, or frames spread over a clip."""
+    """The asset as message parts: an image, or a sheet of frames spread over a clip."""
     asset = Path(path)
     try:
         kind = probe_media(asset)
         if kind.media_type == "video":
-            return View("video", _parts(_video_frames(asset), FRAME_MAX_SIDE))
+            return _sheet("video", _video_frames(asset))
         if kind.animated:
-            return View("animation", _parts(_gif_frames(asset), FRAME_MAX_SIDE))
-        return View("image", _parts([_open_image(asset)], IMAGE_MAX_SIDE))
+            return _sheet("animation", _gif_frames(asset))
+        return View("image", (_part(_small(_open_image(asset), IMAGE_MAX_SIDE)),))
     except ImportError:  # says nothing about the asset
         raise
     except Exception as exc:  # noqa: BLE001 - Pillow and FFmpeg each have errors of their own
         raise UnreadableMediaError(f"cannot decode {asset.name}: {exc}") from exc
 
 
-def _parts(images: list, max_side: int) -> tuple[dict, ...]:
-    return tuple(_part(image, max_side) for image in images)
+def _sheet(medium: str, images: list) -> View:
+    """Frames on one picture in reading order, two in a row."""
+    from PIL import Image
+
+    frames = [_small(image, FRAME_MAX_SIDE) for image in images]
+    width, height = (max(size) for size in zip(*(f.size for f in frames), strict=True))
+    columns = min(len(frames), 2)
+    rows = -(-len(frames) // columns)
+    sheet = Image.new(
+        "RGB", (columns * (width + _GAP) - _GAP, rows * (height + _GAP) - _GAP), "white"
+    )
+    for n, frame in enumerate(frames):
+        sheet.paste(frame, (n % columns * (width + _GAP), n // columns * (height + _GAP)))
+    return View(medium, (_part(sheet),), len(frames))
 
 
-def _part(image, max_side: int) -> dict:
+def _small(image, max_side: int):
     from PIL import ImageOps
 
     # Phones store rotation in EXIF; without this the model sees a sideways picture.
     picture = _flatten(ImageOps.exif_transpose(image))
     picture.thumbnail((max_side, max_side))
+    return picture
+
+
+def _part(picture) -> dict:
     buffer = io.BytesIO()
     picture.save(buffer, "JPEG", quality=_JPEG_QUALITY)
     data = base64.b64encode(buffer.getvalue()).decode("ascii")
@@ -116,7 +137,10 @@ def _video_frames(path: Path) -> list:
             container.seek(int(target * av.time_base), backward=True)
             frame = _frame_at(container, stream, target)
             if frame is not None:
-                frames.append(frame.to_image())
+                # Phones film upright and store by how much to turn it, counterclockwise.
+                turned = getattr(frame, "rotation", 0) or 0
+                image = frame.to_image()
+                frames.append(image.rotate(turned, expand=True) if turned else image)
         if not frames:
             raise ValueError("no decodable frame")
         return frames

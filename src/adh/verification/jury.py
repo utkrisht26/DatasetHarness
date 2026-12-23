@@ -432,7 +432,7 @@ def _caption_messages(caption: str, dimensions: tuple[str, ...], media_path: str
     from adh.llm.vision import look_at
 
     view = look_at(media_path)
-    prompt = render_caption_check(caption, dimensions, medium=view.medium, frames=len(view.parts))
+    prompt = render_caption_check(caption, dimensions, medium=view.medium, frames=view.frames)
     return [HumanMessage(content=[*view.parts, {"type": "text", "text": prompt}])]
 
 

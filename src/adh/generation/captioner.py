@@ -73,7 +73,7 @@ class VisionCaptioner:
             medium=view.medium,
             topic=seed.topic,
             language=language,
-            frames=len(view.parts),
+            frames=view.frames,
             style=str(spec.generation_params.get("caption_style", "")),
         )
         try:

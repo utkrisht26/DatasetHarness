@@ -13,10 +13,12 @@ from __future__ import annotations
 # The instruction stored as the record's ``input``. Placeholder: {medium}.
 CAPTION_INSTRUCTION = "Describe this {medium}."
 
-# Written before the shared rules when the parts are frames of one clip.
+# Written before the shared rules when the picture is a sheet of frames from one clip. The
+# rules call a collage unusable, so this has to say that the sheet is none.
 _FRAMES_NOTE = (
-    "The pictures above are frames from one {medium}, in time order. Describe the {medium} "
-    "as a whole, including what moves or changes. Never mention frames.\n\n"
+    "The picture above is not a collage. It shows {frames} moments of one {medium} in time "
+    "order, left to right, then the row below. Describe the {medium} as a whole, including "
+    "what moves or changes. Never mention frames, moments or panels.\n\n"
 )
 
 # Placeholders: {frames_note}, {medium}, {language}, {topic}, {style}. The rule on numbers is
@@ -85,7 +87,7 @@ def render_caption_prompt(
     *, medium: str, topic: str, language: str, frames: int = 1, style: str = ""
 ) -> str:
     return CAPTION_WRITE.format(
-        frames_note=_FRAMES_NOTE.format(medium=medium) if frames > 1 else "",
+        frames_note=_FRAMES_NOTE.format(medium=medium, frames=frames) if frames > 1 else "",
         medium=medium,
         topic=topic,
         language=_LANGUAGE_NAMES.get(language.split("-")[0].lower(), language),
@@ -97,7 +99,7 @@ def render_caption_check(
     caption: str, dimensions: tuple[str, ...], *, medium: str, frames: int = 1
 ) -> str:
     return CAPTION_CHECK.format(
-        frames_note=_FRAMES_NOTE.format(medium=medium) if frames > 1 else "",
+        frames_note=_FRAMES_NOTE.format(medium=medium, frames=frames) if frames > 1 else "",
         medium=medium,
         caption=caption,
         keys=", ".join(f'"{d}": <0-5>' for d in dimensions),

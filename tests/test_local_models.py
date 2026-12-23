@@ -23,7 +23,14 @@ from adh.llm import (
     is_refused_request,
 )
 from adh.llm.prompts import CAPTION_DIMENSIONS
-from adh.llm.vision import FRAME_COUNT, IMAGE_MAX_SIDE, UnreadableMediaError, look_at
+from adh.llm.prompts import render_caption_prompt
+from adh.llm.vision import (
+    FRAME_COUNT,
+    FRAME_MAX_SIDE,
+    IMAGE_MAX_SIDE,
+    UnreadableMediaError,
+    look_at,
+)
 from adh.verification import jury
 from adh.verification.jury import LlmJuryPanel
 
@@ -182,26 +189,70 @@ def test_large_and_transparent_images_become_small_opaque_ones(tmp_path):
     assert min(picture.getpixel((5, 5))) > 250  # white, not black
 
 
-def test_a_clip_is_seen_as_frames_in_order(tmp_path):
+def _write_clip(path):
+    """Four seconds that brighten steadily."""
     import av
     from PIL import Image
 
-    path = tmp_path / "clip.mp4"
     with av.open(str(path), "w") as out:
         stream = out.add_stream("mpeg4", rate=10)
         stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
-        for i in range(40):  # brightens steadily over four seconds
+        for i in range(40):
             shade = Image.new("RGB", (64, 48), (i * 6,) * 3)
             for packet in stream.encode(av.VideoFrame.from_image(shade)):
                 out.mux(packet)
         for packet in stream.encode():
             out.mux(packet)
 
-    view = look_at(path)
-    brightness = [_decode(p).convert("L").getpixel((30, 20)) for p in view.parts]
 
-    assert view.medium == "video" and len(view.parts) == FRAME_COUNT
+def test_a_clip_is_seen_as_frames_in_order(tmp_path):
+    path = tmp_path / "clip.mp4"
+    _write_clip(path)
+
+    view = look_at(path)
+    [part] = view.parts  # one picture: a local model needs a minute for each, however small
+    sheet = _decode(part).convert("L")
+    width, height = sheet.size
+    corners = [(width // 4, height // 4), (width * 3 // 4, height // 4)]
+    corners += [(x, height * 3 // 4) for x, _ in corners]
+    brightness = [sheet.getpixel(corner) for corner in corners]
+
+    assert (view.medium, view.frames) == ("video", FRAME_COUNT) and width < 2 * FRAME_MAX_SIDE + 9
     assert brightness == sorted(brightness) and brightness[-1] - brightness[0] > 100
+
+
+def test_a_clip_filmed_upright_is_seen_upright(tmp_path, monkeypatch):
+    """Phones store the frames lying down and by how much to turn them."""
+    from PIL import Image
+
+    from adh.llm import vision
+
+    lying = Image.new("RGB", (64, 32), "black")
+    lying.paste("white", (0, 0, 8, 32))  # the left edge; turned a quarter left, the bottom one
+
+    class Frame:
+        rotation = 90
+        time = 0.0
+
+        def to_image(self):
+            return lying
+
+    path = tmp_path / "phone.mp4"
+    _write_clip(path)
+    monkeypatch.setattr(vision, "_frame_at", lambda *_: Frame())
+
+    [first, *_] = vision._video_frames(path)
+
+    assert first.size == (32, 64)
+    assert first.getpixel((16, 62)) == (255, 255, 255) and first.getpixel((16, 2)) == (0, 0, 0)
+
+
+def test_the_prompt_says_that_a_sheet_of_frames_is_no_collage():
+    """The rules call a collage unusable, and a clip is shown as one picture of four frames."""
+    asked = dict(medium="video", topic="waves", language="en")
+
+    assert "not a collage" in render_caption_prompt(**asked, frames=4)
+    assert "not a collage" not in render_caption_prompt(**asked)
 
 
 def test_a_file_that_is_not_media_is_unreadable(tmp_path):
