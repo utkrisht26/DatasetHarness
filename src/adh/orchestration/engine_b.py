@@ -104,6 +104,7 @@ class EngineBResult:
     counts: dict[str, int] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
     quality_report: DatasetQualityReport | None = None  # offline quality card (§4.2)
+    left_open: int = 0  # seeds passed over because a model did not answer; a rebuild retries them
 
     @property
     def n_records(self) -> int:
@@ -224,6 +225,8 @@ def run_engine_b(
             f"stopped because a model was unavailable: {state.outage}. Finished records are "
             "kept; run the same command again to continue"
         )
+    elif state.left_open:
+        notes.append(f"{state.left_open} seed(s) left for a later build: a model did not answer")
     skipped = state.counters.get("skipped_grounding", 0)
     if skipped and media:
         notes.append(
@@ -321,6 +324,7 @@ def run_engine_b(
         counts=counts,
         notes=notes,
         quality_report=quality,
+        left_open=state.left_open,
     )
 
 
@@ -409,6 +413,7 @@ def _generate_and_verify(
             continue
         except ModelUnavailableError as exc:
             outages += 1
+            state.left_open += 1
             logger.warning("seed %s left for later: %s", seed.seed_id, exc)
             if exc.kind is Outage.PERMANENT or outages >= MAX_CONSECUTIVE_OUTAGES:
                 state.outage = str(exc)
@@ -630,7 +635,9 @@ class _BState:
     base_metrics: RunMetrics = field(default_factory=RunMetrics)  # spend carried across resumes
     counters: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     notes: list[str] = field(default_factory=list)
-    outage: str = ""  # why this build stopped early; not carried into the next one
+    # Why this build stopped early, and the seeds it passed over; not carried into the next one.
+    outage: str = ""
+    left_open: int = 0
     _usage: UsageTracker = field(default_factory=UsageTracker, repr=False)
     _already: TokenUsage = field(default_factory=TokenUsage, repr=False)
 

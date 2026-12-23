@@ -214,7 +214,7 @@ def make_dataset(
             found, stopped = _more_assets(run, result, missing=target - have)
             if stopped:
                 return finish("paused", stopped, result, rounds)
-            if not found:
+            if not found and not result.left_open:
                 return finish("short", "no further assets could be found", result, rounds)
         else:
             stopped = _more_text(run, result)

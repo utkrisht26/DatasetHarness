@@ -15,6 +15,7 @@ from adh.orchestration import make_dataset
 from tests.test_caption_pipeline import (
     COLOURS,
     REPO,
+    Down,
     _Agent,
     _colour,
     _picture,
@@ -111,6 +112,23 @@ def test_an_outage_pauses_and_the_same_command_finishes(eyes, tmp_path):  # noqa
     assert (done.outcome, done.records) == ("complete", 3)
     assert agent.discovered == 1  # the plan was kept
     assert len(eyes.captioned) == 3  # and so was the finished caption
+
+
+def test_a_picture_no_model_looked_at_is_not_used_up(eyes, tmp_path):  # noqa: F811
+    """After a hiccup between two pictures that worked, the run ended as short of pictures."""
+    caption, asked = eyes.caption, []
+
+    def hiccup(colour):
+        asked.append(colour)
+        if colour == "blue" and asked.count(colour) <= 3:  # every attempt at one seed
+            raise Down("overloaded")
+        return caption(colour)
+
+    eyes.caption = hiccup
+    result = _make(tmp_path, 3, library=Library(COLOURS[:3]))
+
+    assert asked.index("blue") < asked.index("green")
+    assert (result.outcome, result.records) == ("complete", 3)
 
 
 def test_a_kill_while_a_record_is_saved_costs_that_record_only(eyes, tmp_path):  # noqa: F811
