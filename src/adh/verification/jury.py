@@ -253,6 +253,8 @@ class LlmJuryPanel:
                 for d in dimensions
                 if d in ACCURACY_DIMENSIONS and scores[d] < ACCURACY_FLOOR and not wrong
             )
+            if objections:
+                break  # the record is out, whatever the others would say
         if not used:
             if failure is not None:  # nothing was judged, so nothing is rejected
                 raise ModelUnavailableError(f"no judge could be asked: {failure}") from failure
@@ -423,7 +425,7 @@ class SwapConsistencyPanel:
         if source and accepts_argument(self.inner.evaluate, "source"):
             kwargs["source"] = source
         passes = [self.inner.evaluate(**kwargs)]
-        if accepts_argument(self.inner.evaluate, "response_first"):
+        if not passes[0].objections and accepts_argument(self.inner.evaluate, "response_first"):
             passes.append(self.inner.evaluate(**kwargs, response_first=True))
         models: list[str] = []
         for p in passes:

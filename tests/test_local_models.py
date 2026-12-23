@@ -332,6 +332,19 @@ def test_a_well_written_wrong_answer_is_rejected(monkeypatch):
     assert result.objections == ('b: "Returns a new list" is wrong: It returns None.',)
 
 
+def test_a_rejected_record_costs_no_further_calls(monkeypatch):
+    first = Scripted("None.", _grades("Returns a new list", helpfulness=5, truthfulness=4))
+    second = Scripted()
+
+    result = _ask(_panel(monkeypatch, a=first, b=second))
+
+    assert result.objections and result.models == ("a",) and not second.calls
+    # nor is it read again in the other order
+    judge = Scripted("None.", _grades("Returns a new list", helpfulness=5, truthfulness=4))
+    assert _ask(jury.SwapConsistencyPanel(_panel(monkeypatch, a=judge))).objections
+    assert len(judge.calls) == 2
+
+
 def test_a_low_accuracy_score_is_enough_to_reject(monkeypatch):
     judge = Scripted("None.", _grades(helpfulness=5, truthfulness=3))
 
