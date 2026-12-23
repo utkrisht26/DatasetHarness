@@ -608,13 +608,14 @@ def load_corpus(work: Path, store: CorpusStore) -> tuple[list[CorpusChunk], list
             preview = ""
             uri = row.get("content_uri", "")
             is_media = row.get("source_channel") == SourceChannel.MEDIA.value
+            if uri and not (Path(uri).exists() if is_media else store.exists(uri)):
+                # Without a text, a model would write from memory and cite the page all the
+                # same; without its picture, a seed would be crossed off unseen.
+                raise FileNotFoundError(
+                    f"the source file {uri} is gone, though {manifest} lists it; run from the "
+                    "folder the run was started in, put the file back, or start over"
+                )
             if uri and not is_media:
-                if not store.exists(uri):
-                    # Without it a model would write from memory and cite the page all the same.
-                    raise FileNotFoundError(
-                        f"the source text {uri} is gone, though {manifest} lists it; run from the "
-                        "folder the run was started in, put the file back, or start over"
-                    )
                 preview = store.get(uri).strip()[:280]
             chunks.append(CorpusChunk.from_manifest_row(row, text_preview=preview))
         elif kind == "handoff":

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -156,6 +157,21 @@ def test_a_kill_while_a_record_is_saved_costs_that_record_only(eyes, tmp_path): 
 
     assert (result.outcome, result.records) == ("complete", 3)
     assert len([json.loads(line) for line in verified.read_text().splitlines()]) == 3
+
+
+def test_pictures_out_of_reach_are_not_crossed_off(eyes, tmp_path, monkeypatch):  # noqa: F811
+    """One rerun from another folder used to leave the run short of pictures for good."""
+    monkeypatch.chdir(tmp_path)
+    eyes.captioner_down_after = 1
+    assert _make(Path("run"), 3, library=Library(COLOURS[:3])).outcome == "paused"
+    eyes.captioner_down_after = None
+
+    with monkeypatch.context() as elsewhere:
+        elsewhere.chdir("run")
+        with pytest.raises(FileNotFoundError, match="run from the folder"):
+            _make(tmp_path / "run", 3, library=Library(COLOURS[:3]))
+
+    assert _make(Path("run"), 3, library=Library(COLOURS[:3])).outcome == "complete"
 
 
 class BusyLibrary(Library):

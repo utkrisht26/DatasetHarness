@@ -101,7 +101,7 @@ def test_nothing_is_written_when_the_source_text_is_missing(
     (tmp_path / "elsewhere").mkdir()
     monkeypatch.chdir(tmp_path / "elsewhere")
 
-    with pytest.raises(FileNotFoundError, match="the source text .* is gone"):
+    with pytest.raises(FileNotFoundError, match="the source file .* is gone"):
         _run_b(spec, tmp_path / "run", schema_base_dir=Path(__file__).parent.parent)
 
 
