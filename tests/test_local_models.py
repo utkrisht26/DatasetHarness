@@ -383,13 +383,13 @@ def test_evidence_takes_the_place_of_the_judges_memory(monkeypatch, evidence):
 
     _ask(_panel(monkeypatch, a=judge), **evidence)
 
-    [prompt] = _prompts(judge)
-    assert next(iter(evidence.values())) in prompt
+    first = _prompts(judge)[0]  # the grading itself; nothing was asked before it
+    assert next(iter(evidence.values())) in first and "Grade the RESPONSE" in first
 
 
 DATASET = "Questions and answers about how Roman aqueducts were built."
-OFF_TOPIC = json.dumps({"subject": "aqueducts in Costa Rica", "belongs": "no"})
-ON_TOPIC = json.dumps({"subject": "the Aqua Appia", "belongs": "yes"})
+OFF_TOPIC = json.dumps({"about": "aqueducts in Costa Rica", "belongs": "no"})
+ON_TOPIC = json.dumps({"about": "the Aqua Appia", "belongs": "yes"})
 
 
 @pytest.mark.parametrize(
@@ -437,7 +437,9 @@ over a million, and an extravagant water supply had become a fundamental part of
 )
 def test_support_that_the_source_does_not_contain_counts_as_none(monkeypatch, claim, quote):
     checks = [{"claim": claim, "fact": quote, "verdict": "right"}]
-    judge = Scripted(json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}))
+    judge = Scripted(
+        json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}), _answer(quote)
+    )
 
     result = _ask(_panel(monkeypatch, a=judge), source=SOURCE)
 
@@ -499,13 +501,15 @@ def test_an_objection_falls_when_another_judge_finds_the_words(monkeypatch):
     assert f"1. {CLAIM}" in _prompts(b)[0]
 
 
-def test_the_last_judge_has_the_last_word(monkeypatch):
+@pytest.mark.parametrize("on_second_thought, kept", [("right", True), ("wrong", False)])
+def test_the_last_judge_reviews_its_own_objections_too(monkeypatch, on_second_thought, kept):
     fine = {"claim": CLAIM, "fact": "reaches a height of 28.5m", "verdict": "right"}
     a = Scripted(json.dumps({"checks": [fine], "helpfulness": 5, "truthfulness": 5}))
+    b = Scripted(DISPUTED, _answer("reaches a height of 28.5m", on_second_thought))
 
-    result = _ask(_panel(monkeypatch, a=a, b=Scripted(DISPUTED)), source=SOURCE)
+    result = _ask(_panel(monkeypatch, a=a, b=b), source=SOURCE)
 
-    assert result.objections and len(a.calls) == 1
+    assert (result.objections == ()) == kept and len(a.calls) == 1
 
 
 @pytest.mark.parametrize(

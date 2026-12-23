@@ -250,7 +250,7 @@ class LlmJuryPanel:
             for d in dimensions:
                 per_dim[d].append(scores[d])
             wrong = _wrong_statements(payload, source) if accuracy else {}
-            upheld = self._upheld(model_id, wrong, source) if wrong and source else wrong
+            upheld = self._upheld(wrong, source) if wrong and source else wrong
             objections.extend(f"{model_id}: {objection}" for objection in upheld.values())
             objections.extend(
                 f"{model_id} scored {d} {scores[d]:g}: {_reason(payload, note)}"
@@ -267,28 +267,25 @@ class LlmJuryPanel:
         mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}
         return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
 
-    def _upheld(self, objector: str, disputed: dict[str, str], source: str) -> dict[str, str]:
-        """The objections that the next judge cannot answer with words of the source.
+    def _upheld(self, disputed: dict[str, str], source: str) -> dict[str, str]:
+        """The objections that cannot be answered with words of the source.
 
-        The last judge has the last word. It is not symmetrical because judges are not:
-        qwen3-vl:4b cleared none of seven invented statements and most of gemma3:4b's
-        mistakes, while gemma3:4b cleared two of the seven.
+        The last judge looks for them, also where the objection is its own: asked about one
+        statement at a time it is right more often than when it reads a whole answer. It is
+        always the last because judges differ. qwen3-vl:4b cleared none of ten invented
+        statements and five of seven true ones; gemma3:4b cleared two invented ones of seven.
         """
         from langchain_core.messages import HumanMessage
 
-        order = list(self._judges)
-        after = order[order.index(objector) + 1 :]
-        if not after:
-            return disputed
-        other = after[0]
+        model_id, model = list(self._judges.items())[-1]
         claims = list(disputed)
         prompt = JUDGE_APPEAL.format(
             source=source, statements="\n".join(f"{n}. {c}" for n, c in enumerate(claims, 1))
         )
         try:
             reply = self._call(
-                other,
-                self._judges[other],
+                model_id,
+                model,
                 [HumanMessage(content=prompt)],
                 schema=_APPEAL_SCHEMA,
                 max_tokens=_MAX_TOKENS,
@@ -296,7 +293,7 @@ class LlmJuryPanel:
         except ModelUnavailableError:
             raise
         except Exception as exc:  # noqa: BLE001 - unanswered, so the objections stand
-            logger.warning("judge %s gave no second opinion: %s", other, exc)
+            logger.warning("judge %s gave no second opinion: %s", model_id, exc)
             return disputed
         answered = set()
         for check in _checks(_first_object(message_text(reply)) or {}):
@@ -305,7 +302,7 @@ class LlmJuryPanel:
                 if _backed_by(source, claims[n - 1], str(check.get("fact", ""))):
                     answered.add(claims[n - 1])
         if answered:
-            logger.info("%s answers objections of %s: %s", other, objector, sorted(answered))
+            logger.info("%s finds in the source after all: %s", model_id, sorted(answered))
         return {claim: why for claim, why in disputed.items() if claim not in answered}
 
     def off_topic(self, dataset: str, question: str) -> str | None:
@@ -332,7 +329,7 @@ class LlmJuryPanel:
                 continue
             said = _first_object(message_text(reply)) or {}
             if str(said.get("belongs")).strip().lower() == "no":
-                return f"{model_id}: off topic, about {said.get('subject') or 'something else'}"
+                return f"{model_id}: off topic, about {said.get('about') or 'something else'}"
         return None
 
     def _own_answer(self, model_id: str, model, question: str) -> str:
@@ -388,10 +385,10 @@ def _caption_messages(caption: str, dimensions: tuple[str, ...], media_path: str
 _BELONGS_SCHEMA = {
     "type": "object",
     "properties": {
-        "subject": {"type": "string", "maxLength": 100},
+        "about": {"type": "string", "maxLength": 100},
         "belongs": {"type": "string", "enum": ["yes", "no"]},
     },
-    "required": ["subject", "belongs"],
+    "required": ["about", "belongs"],
     "additionalProperties": False,
 }
 

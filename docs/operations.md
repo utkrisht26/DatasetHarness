@@ -123,7 +123,7 @@ these two for every role. `adh doctor` shows what is missing, and asks each mode
   Pass `timeout=` to `build_chat_model` to override.
 - **Records say only what their source says.** Each judge copies the words of the source that
   support a statement, and those words are looked up; a statement without them drops the record.
-  The next judge can overrule that by finding the words, so list the most careful judge last.
+  The last judge looks at each disputed statement once more, so list the most careful one last.
 - **Records are standalone.** The generator writes records that never mention their source
   material, and returns a skip for grounding chunks with nothing to teach (navigation pages,
   job listings); the quality filter rejects records that refer to "the provided context".

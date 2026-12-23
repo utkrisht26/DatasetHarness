@@ -78,13 +78,14 @@ JUDGE_OWN_ANSWER_BLOCK = (
 # Asked about the question alone, before anything is graded. Placeholders: {dataset}, {question}.
 # A dataset on Roman aqueducts got a record on Costa Rica: its facts were right, so the graders
 # passed it, and the writer, told to pass over material on another subject, wrote on. Asked this
-# and nothing else, one of two 4B judges noticed every question that did not belong.
+# and nothing else, qwen3-vl:4b noticed every question that did not belong. `about` comes first
+# in the alphabet too: that model fills in the keys in that order, and has to look before it says.
 JUDGE_BELONGS = (
     "A dataset is described like this:\n{dataset}\n\n"
     "Someone proposes this question for it:\n{question}\n\n"
-    "Write `subject`: what the question is about, with its place or time if it has one, in a few "
+    "Write `about`: what the question is about, with its place or time if it has one, in a few "
     'words. Then `belongs`: "yes" if that is part of what the dataset is about, "no" if it is '
-    'only related to it. Return ONLY a JSON object: {{"subject": "...", "belongs": "yes"}}.'
+    'only related to it. Return ONLY a JSON object: {{"about": "...", "belongs": "yes"}}.'
 )
 
 # How a judge replies, when accuracy is graded. Asked for an overall view, small judges
@@ -112,10 +113,10 @@ JUDGE_CHECK_SOURCE = (
     '{{"checks": [{{"claim": "...", "fact": "...", "verdict": "right"}}], {keys}}}.'
 )
 
-# A second look at statements that one judge disputes, by another. Placeholders: {source},
-# {statements}. gemma3:4b called a "clear corridor" beside aqueducts wrong and quoted the very
-# sentence that proves it. Such objections cost good records, so they can be answered, but only
-# with words that the jury finds in the source.
+# A second look at nothing but the statements a judge disputes. Placeholders: {source},
+# {statements}. Both 4B judges have called a statement wrong and quoted the very sentence that
+# proves it. Such objections cost good records, so they can be answered, but only with words that
+# the jury finds in the source.
 JUDGE_APPEAL = (
     "<source>\n{source}\n</source>\n\n"
     "Does the SOURCE say what these statements say? Other words for the same thing are fine. A "

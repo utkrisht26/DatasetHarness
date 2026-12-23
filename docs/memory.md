@@ -97,16 +97,17 @@ text and for images with captions, and never ships filler.
   answers of a small test set and gemma3:4b four. On the fifth gemma quoted the claim itself, so
   the quote is looked up in the source, which makes five. Of the five faithful answers gemma kept
   all and qwen four.
-- **Objections can be answered** (`_upheld`). gemma3:4b also rejected true records, once while
-  quoting the sentence that proves the claim. The next judge now looks at the disputed statement
-  alone, and its answer counts only with words found in the source. qwen3-vl:4b upheld all seven
-  objections to invented statements and cleared three of four to true ones. The other way round
-  gemma3:4b cleared two of the seven, so the last judge in `judge_config.models` has the last word.
+- **Objections can be answered** (`_upheld`). Both judges also rejected true records, even while
+  quoting the sentence that proves the claim: at least four of ten rejections in one live run. The
+  last judge in `judge_config.models` now looks at each disputed statement alone, and a statement
+  stands if the words it quotes are in the source. As that judge qwen3-vl:4b let none of ten
+  invented statements through and cleared five of seven true ones. gemma3:4b let two of seven
+  through, so list the more careful judge last.
 - **A question must belong in the dataset** (`LlmJuryPanel.off_topic`). A job on Roman aqueducts
   kept a correct record on Costa Rica. Telling the writer to pass over such material did nothing.
-  The judges are now asked only that, about the question alone, in about 4 s each: on 11 questions
-  gemma3:4b got 7 right and qwen3-vl:4b 10, none that belonged was refused, and together they
-  caught all five that did not.
+  The judges are now asked only that, about the question alone, in about 4 s each. On 18 questions
+  qwen3-vl:4b was right on 17 and refused every one of the eight that did not belong. It also
+  refused the Eifel aqueduct, not knowing that it is Roman. gemma3:4b lets most of them through.
 - **Keyless pictures and clips**: Open Images (first: no quota, labels confirmed by people),
   Wikimedia Commons (also video, as WebM), Openverse (`src/adh/channels/media/`). A busy or
   exhausted source is dropped for the run; the only one left is waited for, up to five minutes,
