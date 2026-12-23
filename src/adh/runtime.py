@@ -259,11 +259,12 @@ def _wire_media(channels: dict) -> None:
         print(f"[adh] media channel unavailable: {exc}", file=sys.stderr)
 
 
-# How a planner's judgement is used. A topic per five target records, from two to six; stop
+# How a planner's judgement is used. A topic per two target records, from two to six: with
+# more records to a topic, a small model starts repeating itself. Stop
 # searching a topic at four pages the model calls good; and reuse a dataset only on a "good",
 # because a "maybe" would stop the search for pages on that topic.
 PLANNED_DISCOVERY = {
-    "records_per_aspect": 5,
+    "records_per_aspect": 2,
     "enough_sources": 4,
     "dataset_shape_threshold": 0.6,
 }

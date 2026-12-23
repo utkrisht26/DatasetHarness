@@ -117,6 +117,16 @@ def test_every_query_names_the_subject_of_the_job():
     assert "beekeeping" in planner.model.prompts[0]
 
 
+def test_a_subject_that_the_goal_does_not_name_is_not_spread_over_the_topics():
+    planner = _planner(
+        {"subject": "list operations", "aspects": [_aspect("list append"), _aspect("dict hashing")]}
+    )
+
+    drafts = planner.decompose("How Python data structures work: lists, dicts and sets.")
+
+    assert [d.topic for d in drafts] == ["list append", "dict hashing"]
+
+
 def test_media_job_plans_things_a_camera_can_show():
     planner = _planner(
         {"aspects": [{"topic": "city trams", "queries": ["city tram", "tram stop"]}]}

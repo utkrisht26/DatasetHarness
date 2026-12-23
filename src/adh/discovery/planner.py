@@ -139,7 +139,7 @@ class ModelPlanner:
             plan = self._ask(prompt, plan_type, max_tokens=_TOKENS_PER_ASPECT * max_aspects + 60)
         except BadReplyError as exc:
             raise PlanningError(f"{self.model_id} gave no usable research plan: {exc}") from exc
-        subject = "" if media else _tidy(plan.subject)
+        subject = "" if media else _subject_of(goal, _tidy(plan.subject))
         drafts: dict[str, AspectDraft] = {}
         for aspect in plan.aspects:
             topic = _with_subject(_tidy(aspect.topic), subject, sep=": ")
@@ -279,6 +279,16 @@ class ModelPlanner:
         if self.cache:
             self.cache.put(reply.model_dump(), *question)
         return reply
+
+
+def _subject_of(goal: str, subject: str) -> str:
+    """``subject`` if the goal uses its words, else nothing.
+
+    Asked what all of "Python data structures: lists, dicts, sets and tuples" is about, a
+    small model said "list operations", and every other topic became one about lists.
+    """
+    known = {_stem(word) for word in goal.lower().split()}
+    return subject if all(_stem(word) in known for word in subject.lower().split()) else ""
 
 
 def _with_subject(text: str, subject: str, *, sep: str = " ") -> str:
