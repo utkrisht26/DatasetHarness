@@ -28,6 +28,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .dedup import jaccard, word_ngrams
+
 logger = logging.getLogger(__name__)
 
 _WORD_RE = re.compile(r"[^\W_]+")  # letters and digits of any script
@@ -40,13 +42,6 @@ DEFAULT_PARAPHRASE_JACCARD = 0.7
 DEFAULT_PARAPHRASE_OVERLAP = 0.5
 DEFAULT_PARAPHRASE_NGRAM = 8
 MIN_FUZZY_TOKENS = 6
-
-
-def _ngrams(text: str, n: int) -> set[str]:
-    tokens = _WORD_RE.findall((text or "").lower())
-    if len(tokens) < n:
-        return {" ".join(tokens)} if tokens else set()
-    return {" ".join(tokens[i : i + n]) for i in range(len(tokens) - n + 1)}
 
 
 @dataclass
@@ -97,27 +92,26 @@ class Decontaminator:
         tokens = _WORD_RE.findall((text or "").lower())
         if not tokens:
             return
-        self._index |= _ngrams(text, self.ngram)
-        self._ref_spans.append((frozenset(tokens), _ngrams(text, self.paraphrase_ngram)))
+        self._index |= word_ngrams(text, self.ngram)
+        self._ref_spans.append((frozenset(tokens), word_ngrams(text, self.paraphrase_ngram)))
 
     def contamination_reason(self, text: str) -> str | None:
         """Why the text is contaminated, or ``None`` — exact hit first, then gates."""
         if not self.active:
             return None
-        if _ngrams(text, self.ngram) & self._index:
+        if word_ngrams(text, self.ngram) & self._index:
             return f"exact {self.ngram}-gram overlap with held-out set"
         tokens = _WORD_RE.findall((text or "").lower())
         if len(tokens) < self.min_fuzzy_tokens:
             return None
         token_set = frozenset(tokens)
-        cand_grams = _ngrams(text, self.paraphrase_ngram)
+        cand_grams = word_ngrams(text, self.paraphrase_ngram)
         for pos, (ref_tokens, ref_grams) in enumerate(self._ref_spans):
-            union = len(token_set | ref_tokens)
-            jaccard = len(token_set & ref_tokens) / union if union else 0.0
-            if jaccard >= self.paraphrase_jaccard:
+            similarity = jaccard(token_set, ref_tokens)
+            if similarity >= self.paraphrase_jaccard:
                 return (
                     f"paraphrase of held-out span {pos}: token-set Jaccard "
-                    f"{jaccard:.2f} >= threshold {self.paraphrase_jaccard:.2f}"
+                    f"{similarity:.2f} >= threshold {self.paraphrase_jaccard:.2f}"
                 )
             if cand_grams and ref_grams:
                 containment = len(cand_grams & ref_grams) / len(cand_grams)

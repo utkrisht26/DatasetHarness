@@ -106,20 +106,18 @@ def write_dataset(
     for r in records:
         by_split[r.split].append(r)
 
-    if fmt == "parquet" and not _pyarrow_available():
+    if fmt == "parquet" and not pyarrow_available():
         fmt = "jsonl"
         notes.append("pyarrow unavailable; wrote JSONL instead of Parquet (install adh[deliver])")
 
     files: list[Path] = []
     manifest_rows: list[dict] = []
+    write_shard = _write_parquet if fmt == "parquet" else _write_jsonl
+    suffix = "parquet" if fmt == "parquet" else "jsonl"
     for split in sorted(by_split):
         rows = [r.model_dump(mode="json") for r in by_split[split]]
-        if fmt == "parquet":
-            path = out / f"{split}.parquet"
-            _write_parquet(path, rows)
-        else:
-            path = out / f"{split}.jsonl"
-            _write_jsonl(path, rows)
+        path = out / f"{split}.{suffix}"
+        write_shard(path, rows)
         files.append(path)
         manifest_rows.append(
             {
@@ -161,14 +159,11 @@ def write_dataset(
                             "sha256": sha256_hex(path.read_bytes()),
                         }
                     )
-            by_sha: dict[str, list[Record]] = {}
+            by_sha: dict[str, list[Record]] = defaultdict(list)
             for r in media_records:
-                assert r.media is not None
-                by_sha.setdefault(r.media.sha256, []).append(r)
-            for sha in sorted(by_sha):
-                group = by_sha[sha]
+                by_sha[r.media.sha256].append(r)
+            for sha, group in sorted(by_sha.items()):
                 media = group[0].media
-                assert media is not None
                 asset_rows.append(
                     {
                         "kind": "asset",
@@ -197,12 +192,12 @@ def write_dataset(
         "total_records": sum(counts.values()),
         "counts_by_split": counts,
     }
-    with manifest_path.open("w", encoding="utf-8") as fh:
-        fh.write(json.dumps(summary) + "\n")
-        for row in [*manifest_rows, *asset_rows]:
-            fh.write(json.dumps(row) + "\n")
+    shipped_rows = [*manifest_rows, *asset_rows]
+    manifest_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in (summary, *shipped_rows)), encoding="utf-8"
+    )
 
-    current = {row["path"] for row in [*manifest_rows, *asset_rows]}
+    current = {row["path"] for row in shipped_rows}
     removed = _remove_stale(out, prior_paths - current)
     if removed:
         notes.append(f"removed {removed} file(s) left by the previous build of this dataset")
@@ -293,7 +288,7 @@ def _write_parquet(path: Path, rows: list[dict]) -> None:
     pq.write_table(table, str(path))
 
 
-def _pyarrow_available() -> bool:
+def pyarrow_available() -> bool:
     try:
         import pyarrow  # noqa: F401
     except ImportError:

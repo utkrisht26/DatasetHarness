@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Any
 
 from adh.contract import Record
 from adh.curation.decontam import Decontaminator
-from adh.delivery.writer import decode_parquet_row
+from adh.delivery.writer import decode_parquet_row, pyarrow_available
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +43,11 @@ class LengthStats:
     p50: float
     p95: float
     maximum: int
+
+    def __str__(self) -> str:
+        return (
+            f"mean {self.mean:.1f} · p50 {self.p50:.0f} · p95 {self.p95:.0f} · max {self.maximum}"
+        )
 
 
 @dataclass(frozen=True)
@@ -80,16 +86,8 @@ class DatasetQualityReport:
                 )
                 or "n/a",
             ),
-            (
-                "input_chars",
-                f"mean {self.input_lengths.mean:.1f} · p50 {self.input_lengths.p50:.0f} · "
-                f"p95 {self.input_lengths.p95:.0f} · max {self.input_lengths.maximum}",
-            ),
-            (
-                "output_chars",
-                f"mean {self.output_lengths.mean:.1f} · p50 {self.output_lengths.p50:.0f} · "
-                f"p95 {self.output_lengths.p95:.0f} · max {self.output_lengths.maximum}",
-            ),
+            ("input_chars", str(self.input_lengths)),
+            ("output_chars", str(self.output_lengths)),
             ("duplicate_records", str(self.duplicate_records)),
             ("duplicate_rate", f"{self.duplicate_rate:.1%}"),
             ("contamination_residuals", str(self.contamination_residual_count)),
@@ -151,17 +149,11 @@ def assert_publishable(
 def _iter_shard_rows(dataset_dir: Path) -> tuple[list[tuple[str, dict]], tuple[str, ...]]:
     """Yield ``(split, row_dict)`` pairs plus warnings; manifest-driven with glob fallback."""
     warnings: list[str] = []
-    manifest = dataset_dir / "manifest.jsonl"
-    shards: list[tuple[Path, str]] = []
-    if manifest.exists():
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            if row.get("kind") == "shard":
-                split = str(row.get("split") or Path(row["path"]).stem)
-                shards.append((dataset_dir / str(row["path"]), split))
+    if (dataset_dir / "manifest.jsonl").exists():
+        shards = [
+            (dataset_dir / str(row["path"]), str(row.get("split") or Path(row["path"]).stem))
+            for row in _manifest_rows(dataset_dir, "shard")
+        ]
     else:
         warnings.append("manifest.jsonl missing; inferred shards from directory listing")
         shards = sorted(
@@ -176,11 +168,9 @@ def _iter_shard_rows(dataset_dir: Path) -> tuple[list[tuple[str, dict]], tuple[s
         suffix = path.suffix.lower()
         if suffix == ".jsonl":
             # Not splitlines(): a text may hold a line separator that JSON leaves as it is.
-            for line in path.read_text(encoding="utf-8").split("\n"):
-                line = line.strip()
-                if line:
-                    rows.append((split, json.loads(line)))
-        elif suffix == ".parquet" and _parquet_available():
+            lines = path.read_text(encoding="utf-8").split("\n")
+            rows.extend((split, json.loads(line)) for line in lines if line.strip())
+        elif suffix == ".parquet" and pyarrow_available():
             rows.extend((split, r) for r in _read_parquet_rows(path))
         elif suffix == ".parquet":
             parquet_skipped += 1
@@ -192,12 +182,13 @@ def _iter_shard_rows(dataset_dir: Path) -> tuple[list[tuple[str, dict]], tuple[s
     return rows, tuple(warnings)
 
 
-def _parquet_available() -> bool:
-    try:
-        import pyarrow  # noqa: F401
-    except ImportError:
-        return False
-    return True
+def _manifest_rows(dataset_dir: Path, kind: str) -> list[dict]:
+    """The manifest's rows of one ``kind``; none when there is no manifest."""
+    manifest = dataset_dir / "manifest.jsonl"
+    if not manifest.exists():
+        return []
+    lines = manifest.read_text(encoding="utf-8").splitlines()
+    return [row for row in map(json.loads, filter(str.strip, lines)) if row.get("kind") == kind]
 
 
 def _read_parquet_rows(path: Path) -> list[dict]:
@@ -225,17 +216,8 @@ def evaluate_dataset(
     """
     d = Path(dataset_dir)
     rows, warnings = _iter_shard_rows(d)
-    n_assets, total_seconds = _media_stats(d)
-    unknown_license_assets = count_unknown_license_assets(d)
-
-    inputs: list[int] = []
-    outputs: list[int] = []
-    payloads: set[str] = set()
-    duplicates = 0
-    contaminated = 0
-    unknown_license = 0
-    schema_failures: list[str] = []
-    schema_checks = 0
+    texts = [(str(row.get("input") or ""), str(row.get("output") or "")) for _, row in rows]
+    total = len(rows)
 
     validator = None
     if schema is not None:
@@ -243,88 +225,44 @@ def evaluate_dataset(
 
         validator = jsonschema.Draft202012Validator(schema)
 
-    decon = None
-    if references:
-        decon = Decontaminator.from_paths([str(r) for r in references])
-
-    schema_failure_count = 0
-    for _, row in rows:
-        text_in = str(row.get("input") or "")
-        text_out = str(row.get("output") or "")
-        inputs.append(len(text_in))
-        outputs.append(len(text_out))
-
-        key = json.dumps({"i": text_in, "o": text_out}, ensure_ascii=False, sort_keys=True)
-        if key in payloads:
-            duplicates += 1
-        else:
-            payloads.add(key)
-
-        is_flagged = bool(row.get("contamination_flag"))
-        if not is_flagged and decon is not None and decon.is_contaminated(f"{text_in} {text_out}"):
-            is_flagged = True
-        contaminated += int(is_flagged)
-
-        lic = str(row.get("source_license") or "").strip().lower()
-        if lic in _UNKNOWN_LICENSES:
-            unknown_license += 1
-
-        schema_checks += 1
-        failure = _schema_failure(row, validator)
-        if failure is not None:
-            schema_failure_count += 1
-            if len(schema_failures) < _MAX_FAILURE_SAMPLES:
-                schema_failures.append(failure)
-
-    total = len(rows)
-    counts_by_split: dict[str, int] = {}
-    for split, _ in rows:
-        counts_by_split[split] = counts_by_split.get(split, 0) + 1
+    decon = Decontaminator.from_paths([str(r) for r in references or ()])
+    contaminated = sum(
+        bool(row.get("contamination_flag")) or decon.is_contaminated(" ".join(text))
+        for (_, row), text in zip(rows, texts, strict=True)
+    )
+    duplicates = total - len(set(texts))
+    unknown_license = sum(_is_unknown(row.get("source_license")) for _, row in rows)
+    failures = [why for _, row in rows if (why := _schema_failure(row, validator))]
+    counts_by_split = dict(Counter(split for split, _ in rows))
     fractions = {s: (n / total if total else 0.0) for s, n in counts_by_split.items()}
+
+    n_assets, total_seconds = _media_stats(d)
 
     return DatasetQualityReport(
         dataset_dir=d,
         total_records=total,
         counts_by_split=counts_by_split,
         split_fractions=fractions,
-        input_lengths=_length_stats(inputs),
-        output_lengths=_length_stats(outputs),
+        input_lengths=_length_stats([len(text_in) for text_in, _ in texts]),
+        output_lengths=_length_stats([len(text_out) for _, text_out in texts]),
         duplicate_records=duplicates,
         duplicate_rate=(duplicates / total) if total else 0.0,
         contamination_residual_count=contaminated,
         license_coverage=1.0 - (unknown_license / total) if total else 0.0,
         unknown_license_records=unknown_license,
-        schema_validation_pass_rate=(
-            1.0 - (schema_failure_count / schema_checks) if schema_checks else 1.0
-        ),
-        schema_failures=tuple(schema_failures),
+        schema_validation_pass_rate=1.0 - (len(failures) / total) if total else 1.0,
+        schema_failures=tuple(failures[:_MAX_FAILURE_SAMPLES]),
         n_media_assets=n_assets,
         total_media_seconds=total_seconds,
-        unknown_license_assets=unknown_license_assets,
+        unknown_license_assets=count_unknown_license_assets(d),
         warnings=warnings,
     )
 
 
 def _media_stats(dataset_dir: Path) -> tuple[int, float]:
     """Asset count + total seconds from manifest ``kind:"asset"`` rows (tolerant)."""
-    manifest = dataset_dir / "manifest.jsonl"
-    if not manifest.exists():
-        return 0, 0.0
-    count = 0
-    seconds = 0.0
-    for line in manifest.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        row = json.loads(line)
-        if row.get("kind") != "asset":
-            continue
-        count += 1
-        try:
-            seconds += float(row.get("duration_s") or 0.0)
-        except (TypeError, ValueError):
-            pass
-    return count, seconds
+    seconds = [row.get("duration_s") or 0.0 for row in _manifest_rows(dataset_dir, "asset")]
+    return len(seconds), sum(s for s in seconds if isinstance(s, (int, float)))
 
 
 def count_unknown_license_assets(dataset_dir: Path) -> int:
@@ -334,21 +272,11 @@ def count_unknown_license_assets(dataset_dir: Path) -> int:
     the license/attribution columns travel with the asset, so distribution
     policy can be checked at publish time without re-opening the shards.
     """
-    manifest = dataset_dir / "manifest.jsonl"
-    if not manifest.exists():
-        return 0
-    unknown = 0
-    for line in manifest.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        row = json.loads(line)
-        if row.get("kind") != "asset":
-            continue
-        lic = str(row.get("license") or "").strip().lower()
-        if lic in _UNKNOWN_LICENSES:
-            unknown += 1
-    return unknown
+    return sum(_is_unknown(row.get("license")) for row in _manifest_rows(dataset_dir, "asset"))
+
+
+def _is_unknown(license_: Any) -> bool:
+    return str(license_ or "").strip().lower() in _UNKNOWN_LICENSES
 
 
 def _schema_failure(row: dict, validator: Any | None) -> str | None:

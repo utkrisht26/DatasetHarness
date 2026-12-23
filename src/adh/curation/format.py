@@ -10,10 +10,11 @@ is a stable hash of the record id (reproducible regardless of order/count), and 
 
 from __future__ import annotations
 
-import hashlib
+from itertools import accumulate
 
 from adh.contract import JobSpec, Record, RecordValidationError, validate_record
 from adh.generation import Candidate
+from adh.provenance import sha256_hex
 from adh.verification import Verdict
 
 from .dedup import DedupAssignment
@@ -25,14 +26,9 @@ def assign_split(record_id: str, splits: dict, *, contaminated: bool) -> str:
     """Deterministically bucket a record into a split; contaminated -> never eval."""
     names = list(splits) or ["train"]
     total = sum(splits.values()) or 1.0
-    h = int(hashlib.sha256(record_id.encode("utf-8")).hexdigest()[:8], 16) / 0x1_0000_0000
-    cum = 0.0
-    chosen = names[-1]
-    for name in names:
-        cum += splits[name] / total
-        if h < cum:
-            chosen = name
-            break
+    h = int(sha256_hex(record_id)[:8], 16) / 0x1_0000_0000
+    ends = accumulate(share / total for share in splits.values())
+    chosen = next((name for name, end in zip(names, ends) if h < end), names[-1])
     if contaminated and chosen.lower() in EVAL_SPLIT_NAMES:
         return "train" if "train" in splits else names[0]
     return chosen

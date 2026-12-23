@@ -454,10 +454,10 @@ def test_paraphrase_gate_flags_rephrased_copy_exact_miss(tmp_path):
     d = _decon(tmp_path)
     assert d.active
     # exact-match index alone would MISS this rephrase...
-    from adh.curation.decontam import _ngrams
+    from adh.curation.dedup import word_ngrams
 
-    cand_grams = _ngrams(REPHRASED, 13)
-    ref_grams = _ngrams(HELDOUT, 13)
+    cand_grams = word_ngrams(REPHRASED, 13)
+    ref_grams = word_ngrams(HELDOUT, 13)
     assert not (cand_grams & ref_grams), "fixture must not share an exact 13-gram"
     # ...but the paraphrase gate catches it
     assert d.is_contaminated(REPHRASED) is True

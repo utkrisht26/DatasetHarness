@@ -121,7 +121,7 @@ def resolve_redactor(
     not ``model_fields_set``, because persisted specs round-trip through a
     complete ``model_dump()`` that would mark every defaulted field as set.
     """
-    policy = getattr(spec, "pii_policy", None)
+    policy = spec.pii_policy
     if policy == "allow":
         return None
     if injected is not None:
@@ -173,22 +173,17 @@ class PresidioRedactor:
     ) -> None:
         _import_presidio()
         self._analyzer = _analyzer_engine()
-        self._entities = tuple(entities) if entities else DEFAULT_PII_ENTITIES
-        unknown = sorted(set(self._entities) - set(self._analyzer.get_supported_entities()))
+        self.entities = tuple(entities) if entities else DEFAULT_PII_ENTITIES
+        unknown = sorted(set(self.entities) - set(self._analyzer.get_supported_entities()))
         if unknown:
             raise ConfigurationError(f"unsupported PII entity type(s): {', '.join(unknown)}")
         self._threshold = score_threshold
-
-    @property
-    def entities(self) -> tuple[str, ...]:
-        """The entity types this redactor screens for."""
-        return self._entities
 
     def analyze(self, text: str) -> list[PIIEntity]:
         results = self._analyzer.analyze(
             text=text,
             language="en",
-            entities=list(self._entities),
+            entities=list(self.entities),
             score_threshold=self._threshold,
         )
         return [PIIEntity(r.entity_type, r.start, r.end, r.score) for r in results]
