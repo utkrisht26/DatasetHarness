@@ -435,6 +435,7 @@ class SourceDiscoveryAgent:
         self, aspects: list[Aspect], spec: JobSpec, notes: list[str], exclude: set[str]
     ) -> list[RankedSource]:
         found: list[RankedSource] = []
+        busy: SourceExhaustedError | None = None
         for aspect in aspects:
             try:
                 media = (
@@ -443,10 +444,9 @@ class SourceDiscoveryAgent:
                     else []
                 )
             except SourceExhaustedError as exc:
-                if not found:
-                    raise  # nothing to go on, and nothing learned about the topics either
-                notes.append(f"media search ended before aspect {aspect.aspect_id!r}: {exc}")
-                break
+                busy = exc
+                notes.append(f"aspect {aspect.aspect_id!r}: nothing found while busy: {exc}")
+                continue
             passing = [
                 s for s in media if s.evaluation.shape_match >= self.config.media_shape_threshold
             ]
@@ -456,6 +456,8 @@ class SourceDiscoveryAgent:
                     f"aspect {aspect.aspect_id!r} routed to MEDIA but produced no sources "
                     "(no media provider configured, or no clips passed evaluation) — coverage gap"
                 )
+        if busy and not found:
+            raise busy  # nothing to go on, and nothing learned about the topics either
         return found
 
     def _stage(
@@ -606,6 +608,7 @@ class SourceDiscoveryAgent:
         provider = provider_for(self.media_provider, spec)
         wanted = resolved_media_types(spec.modality, constraints=spec.discovery.constraints)
         out: list[RankedSource] = []
+        busy: SourceExhaustedError | None = None
         for query in dict.fromkeys(q.strip() for q in queries if q.strip()):
             source_id = f"{aspect.aspect_id}:media:{'-'.join(query.lower().split())}"
             if query in exclude:
@@ -617,10 +620,11 @@ class SourceDiscoveryAgent:
                     media_types=tuple(sorted(wanted)),
                 )
             except SourceExhaustedError as exc:
-                if not out:
-                    raise
-                logger.warning("no more searches for media in this run: %s", exc)
-                break
+                # One source is out and the others have nothing on this. They may on the next
+                # query, and a source that is out is not asked again.
+                logger.info("%r: nothing found, and a source is busy: %s", query, exc)
+                busy = exc
+                continue
             usable = [hit for hit in hits if license_ok(hit.license, spec)]
             if not usable:
                 if hits:
@@ -666,6 +670,8 @@ class SourceDiscoveryAgent:
                 + ", ".join(f"{name} ×{n}" for name, n in licenses.most_common()),
             )
             out.append(RankedSource(candidate=cand, evaluation=evaluation))
+        if busy and not out:
+            raise busy
         return out
 
     # ------------------------------------------------------------------ eval

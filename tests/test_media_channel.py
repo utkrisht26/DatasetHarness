@@ -13,12 +13,20 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from adh.channels import FetchContext
-from adh.channels.media import InMemoryMediaProvider, MediaChannel, MediaHit
+from adh.channels.media import (
+    CompositeMediaProvider,
+    InMemoryMediaProvider,
+    MediaChannel,
+    MediaHit,
+)
 from adh.contract import JobSpec, SourceChannel
 from adh.corpus.models import CorpusChunk
 from adh.discovery.agent import SourceDiscoveryAgent, fixed_plan
 from adh.discovery.models import CandidateSource, RankedSource, SourceEvaluation
+from adh.net import SourceExhaustedError
 
 CLIP = b"\x00\x00\x00\x18ftypisom(fake-clip-payload)"
 
@@ -645,6 +653,44 @@ def test_media_discovery_offers_queries_with_usable_licences(tmp_path):
     assert source.candidate.locator == "dancing beach"
     assert source.evaluation.estimated_yield == 2
     assert "2 of 4 hits" in source.evaluation.notes
+
+
+class _BusySource(InMemoryMediaProvider):
+    asked = 0
+
+    def search(self, query, **kwargs):
+        self.asked += 1
+        raise SourceExhaustedError("busy", retry_after=7200)
+
+
+@pytest.mark.parametrize("queries", [("volcano", "dancing beach"), ("dancing beach", "volcano")])
+def test_a_query_without_hits_does_not_end_the_search_while_a_source_is_busy(tmp_path, queries):
+    """With Commons out, the first subject the other source lacked paused the whole run."""
+    images = frozenset({"image"})
+    busy = _BusySource(supported_media_types=images)
+    other = InMemoryMediaProvider(
+        hits=[_image_hit(title="dancing on beach", license="CC-BY-4.0")],
+        supported_media_types=images,
+    )
+    agent = SourceDiscoveryAgent(
+        media_provider=CompositeMediaProvider([busy, other]), llm=_StubLLM(queries_out=queries)
+    )
+
+    [source] = agent.discover(_image_spec(), tmp_path).sources
+
+    assert source.candidate.locator == "dancing beach"
+    assert busy.asked == 1
+
+
+def test_a_search_with_no_result_from_busy_sources_is_an_outage(tmp_path):
+    busy = _BusySource(supported_media_types=frozenset({"image"}))
+    agent = SourceDiscoveryAgent(
+        media_provider=CompositeMediaProvider([busy]), llm=_StubLLM(queries_out=("a", "b"))
+    )
+
+    with pytest.raises(SourceExhaustedError, match="busy"):
+        agent.discover(_image_spec(), tmp_path)
+    assert busy.asked == 1
 
 
 def test_a_licence_the_spec_does_not_list_is_not_downloaded(tmp_path, caplog):
