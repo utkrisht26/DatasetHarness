@@ -174,7 +174,7 @@ class Candidate:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Candidate":
+    def from_dict(cls, data: dict) -> Candidate:
         # Tolerant defaults keep pre-media verified.jsonl resumes parseable.
         return cls(
             candidate_id=data["candidate_id"],

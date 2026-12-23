@@ -143,7 +143,7 @@ class Settings(BaseModel):
         return normalized
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
         """Build a fresh snapshot without loading files or mutating the process."""
         source = os.environ if environ is None else environ
         return cls(

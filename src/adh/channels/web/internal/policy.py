@@ -18,9 +18,8 @@ Niche, site-specific behaviours live here as **opt-in** strategies a caller comp
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Callable
 from urllib.parse import urlparse
 
 from adh.junk import is_junk_url, matches_domain

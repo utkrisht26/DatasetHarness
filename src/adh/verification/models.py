@@ -45,7 +45,7 @@ class Verdict:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Verdict":
+    def from_dict(cls, data: dict) -> Verdict:
         vr = data.get("verifier_result")
         return cls(
             kept=bool(data["kept"]),

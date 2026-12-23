@@ -16,8 +16,8 @@ into ``VerifierResult(passed=False, detail=...)`` rather than a crash.
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
 
 from adh.contract import VerifierResult
 

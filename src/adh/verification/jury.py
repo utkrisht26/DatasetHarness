@@ -221,7 +221,7 @@ class LlmJuryPanel:
                 shortened = _without_ending(output, false.keys())
                 if shortened is None:
                     return PanelResult(
-                        scores={d: 0.0 for d in dimensions},
+                        scores=dict.fromkeys(dimensions, 0.0),
                         models=(checked,),
                         objections=tuple(f"{checked}: {why}" for why in false.values()),
                     )
@@ -718,7 +718,7 @@ class SwapConsistencyPanel:
         models = tuple(dict.fromkeys(m for p in passes for m in p.models))
         scored = [p for p in passes if p.models]
         if not scored:
-            return PanelResult(scores={d: 0.0 for d in dimensions}, models=())
+            return PanelResult(scores=dict.fromkeys(dimensions, 0.0), models=())
         mean = {
             d: round(sum(p.scores.get(d, 0.0) for p in scored) / len(scored), 3) for d in dimensions
         }

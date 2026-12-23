@@ -29,10 +29,11 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Annotated, Callable
+from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Path as PathParameter, Query
 from pydantic import BaseModel, ConfigDict, Field, ValidationError

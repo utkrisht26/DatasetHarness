@@ -134,9 +134,9 @@ class KeywordRelevanceScorer(UrlScorer):
     def from_seed(
         cls,
         seed_url: str,
-        keywords: "tuple[str, ...] | frozenset[str]" = (),
+        keywords: tuple[str, ...] | frozenset[str] = (),
         **kw,
-    ) -> "KeywordRelevanceScorer":
+    ) -> KeywordRelevanceScorer:
         parsed = urlparse(seed_url)
         seed_segments = tuple(s for s in parsed.path.lower().split("/") if s)
         # Vocabulary = explicit aspect keywords + the seed's *leaf* path segment

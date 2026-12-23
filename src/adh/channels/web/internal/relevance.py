@@ -126,7 +126,7 @@ class LlmRelevanceJudge(RelevanceJudge):
     @classmethod
     def from_model_id(
         cls, model_id: str, *, model_kwargs: dict[str, Any] | None = None, **judge_kwargs: Any
-    ) -> "LlmRelevanceJudge":
+    ) -> LlmRelevanceJudge:
         """Build a judge over a provider-generic model (``"anthropic:…"``, ``"openai:…"``).
 
         Uses the shared :func:`adh.llm.build_chat_model` factory so model construction

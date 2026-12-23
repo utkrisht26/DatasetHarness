@@ -25,13 +25,13 @@ class RunMetrics:
     llm_tokens: int = 0
     cost_usd: float | None = None
 
-    def add_pages(self, n: int) -> "RunMetrics":
+    def add_pages(self, n: int) -> RunMetrics:
         return replace(self, pages_scraped=self.pages_scraped + n)
 
-    def add_tokens(self, n: int) -> "RunMetrics":
+    def add_tokens(self, n: int) -> RunMetrics:
         return replace(self, llm_tokens=self.llm_tokens + n)
 
-    def add_cost(self, usd: float | None) -> "RunMetrics":
+    def add_cost(self, usd: float | None) -> RunMetrics:
         if usd is None:
             return self  # provider surfaced no cost -> stays unknown, never guessed
         return replace(self, cost_usd=round((self.cost_usd or 0.0) + usd, 6))
@@ -44,7 +44,7 @@ class RunMetrics:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "RunMetrics":
+    def from_dict(cls, data: dict) -> RunMetrics:
         cost = data.get("cost_usd")
         return cls(
             pages_scraped=int(data.get("pages_scraped", 0)),

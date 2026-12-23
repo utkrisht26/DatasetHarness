@@ -29,9 +29,9 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Callable
 
 from adh.llm import ModelUnavailableError, Outage, as_unavailable
 

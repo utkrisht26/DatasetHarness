@@ -61,7 +61,7 @@ class CorpusChunk:
         }
 
     @classmethod
-    def from_manifest_row(cls, row: dict, *, text_preview: str = "") -> "CorpusChunk":
+    def from_manifest_row(cls, row: dict, *, text_preview: str = "") -> CorpusChunk:
         """Reconstruct a chunk from a manifest row (used on resume)."""
         return cls(
             chunk_id=row["chunk_id"],

@@ -30,10 +30,10 @@ import shutil
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable
 
 from adh.channels import FetchContext, handoffs_for
 from adh.channels.base import Channel
@@ -636,7 +636,7 @@ class _TextQuota:
     @classmethod
     def for_run(
         cls, spec: JobSpec, plan: FetchPlan, state: JobState, *, have: list[CorpusChunk]
-    ) -> "_TextQuota":
+    ) -> _TextQuota:
         sources = [s for s in plan.sources if s.channel in _TEXT_CHANNELS]
         pending = [s for s in sources if not state.is_done(s.source_id)]
         held = Counter(c.aspect_id for c in have)
@@ -704,7 +704,7 @@ class _MediaQuota:
         *,
         extra: int | None,
         have: list[CorpusChunk],
-    ) -> "_MediaQuota":
+    ) -> _MediaQuota:
         media = [s.source_id for s in plan.sources if s.channel is SourceChannel.MEDIA]
         records = spec.target_size.records
         if extra is not None:

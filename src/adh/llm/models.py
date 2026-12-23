@@ -52,7 +52,7 @@ DEFAULT_CHAT_MODEL = DEFAULT_DISCOVERY_MODEL
 DEFAULT_REQUEST_TIMEOUT_S = 600.0
 
 
-def build_chat_model(model_id: str = DEFAULT_CHAT_MODEL, **kwargs: Any) -> "BaseChatModel":
+def build_chat_model(model_id: str = DEFAULT_CHAT_MODEL, **kwargs: Any) -> BaseChatModel:
     """Return a configured LangChain chat model for ``model_id``.
 
     ``model_id`` is a LangChain provider id (``"anthropic:…"``, ``"openai:…"``, …).

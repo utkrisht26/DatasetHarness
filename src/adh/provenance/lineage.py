@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # avoid a runtime import cycle (corpus -> provenance -> corpus)
     from adh.corpus.models import CorpusChunk
@@ -38,7 +39,7 @@ def approx_token_count(text: str) -> int:
 
 def build_lineage(
     job_id: str,
-    chunks: Iterable["CorpusChunk"],
+    chunks: Iterable[CorpusChunk],
     *,
     exit_reason: str | None = None,
 ) -> dict:

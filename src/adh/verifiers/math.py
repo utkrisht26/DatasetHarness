@@ -44,7 +44,7 @@ def _to_expr(raw: str):
     )
 
     cleaned = raw.strip().replace("^", "**").replace(",", "").rstrip(".")
-    transformations = standard_transformations + (implicit_multiplication_application,)
+    transformations = (*standard_transformations, implicit_multiplication_application)
     return parse_expr(cleaned, transformations=transformations, evaluate=True)
 
 

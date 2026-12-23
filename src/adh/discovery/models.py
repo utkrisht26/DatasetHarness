@@ -38,7 +38,7 @@ class Aspect:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Aspect":
+    def from_dict(cls, data: dict) -> Aspect:
         return cls(
             aspect_id=data["aspect_id"],
             topic=data["topic"],
@@ -77,7 +77,7 @@ class CandidateSource:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "CandidateSource":
+    def from_dict(cls, data: dict) -> CandidateSource:
         return cls(
             source_id=data["source_id"],
             channel=SourceChannel(data["channel"]),
@@ -117,7 +117,7 @@ class SourceEvaluation:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "SourceEvaluation":
+    def from_dict(cls, data: dict) -> SourceEvaluation:
         return cls(
             source_id=data["source_id"],
             shape_match=float(data["shape_match"]),
@@ -149,7 +149,7 @@ class RankedSource:
         return {"candidate": self.candidate.to_dict(), "evaluation": self.evaluation.to_dict()}
 
     @classmethod
-    def from_dict(cls, data: dict) -> "RankedSource":
+    def from_dict(cls, data: dict) -> RankedSource:
         return cls(
             candidate=CandidateSource.from_dict(data["candidate"]),
             evaluation=SourceEvaluation.from_dict(data["evaluation"]),
@@ -184,7 +184,7 @@ class FetchPlan:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "FetchPlan":
+    def from_dict(cls, data: dict) -> FetchPlan:
         return cls(
             job_id=data["job_id"],
             sources=tuple(RankedSource.from_dict(s) for s in data.get("sources", [])),

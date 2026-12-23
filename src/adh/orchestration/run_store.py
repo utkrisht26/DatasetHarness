@@ -111,7 +111,7 @@ class RunRecord:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "RunRecord":
+    def from_dict(cls, data: dict) -> RunRecord:
         return cls(
             run_id=data["run_id"],
             job_id=data["job_id"],

@@ -8,8 +8,9 @@ offline, :class:`HfDatasetLoader` lazy-imports the ``datasets`` library in produ
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Iterable, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from adh.contract import SourceChannel
 from adh.corpus import CorpusChunk, offload

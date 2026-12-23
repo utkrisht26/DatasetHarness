@@ -86,7 +86,7 @@ class OpenverseImageProvider:
     _exhausted: str = field(default="", init=False, repr=False, compare=False)
 
     @classmethod
-    def from_env(cls) -> "OpenverseImageProvider":
+    def from_env(cls) -> OpenverseImageProvider:
         """Keyless by default; ``OPENVERSE_API_KEY`` raises the rate limits."""
         return cls(
             api_key=get_settings().openverse_api_key_value,

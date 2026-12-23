@@ -8,10 +8,11 @@ are enforced by the orchestrator *around* the channel, not inside it.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Mapping, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from adh.contract import JobSpec, SourceChannel
 from adh.corpus import CorpusChunk, CorpusStore

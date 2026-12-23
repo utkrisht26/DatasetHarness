@@ -71,7 +71,7 @@ class Decontaminator:
         paraphrase_jaccard: float = DEFAULT_PARAPHRASE_JACCARD,
         paraphrase_overlap: float = DEFAULT_PARAPHRASE_OVERLAP,
         paraphrase_ngram: int = DEFAULT_PARAPHRASE_NGRAM,
-    ) -> "Decontaminator":
+    ) -> Decontaminator:
         d = cls(
             ngram=ngram,
             paraphrase_jaccard=paraphrase_jaccard,
@@ -140,7 +140,7 @@ def _iter_texts(path: Path):
                 yield line
                 continue
             if isinstance(obj, dict):
-                parts = [str(obj[k]) for k in _TEXT_KEYS if k in obj and obj[k]]
+                parts = [str(obj[k]) for k in _TEXT_KEYS if obj.get(k)]
                 yield " ".join(parts) if parts else json.dumps(obj)
             else:
                 yield str(obj)

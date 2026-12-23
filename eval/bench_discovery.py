@@ -291,9 +291,7 @@ def crawl(job: dict, web: RecordedWeb, found: dict) -> dict[str, float]:
         store = LocalCorpusStore(Path(work) / "corpus")
         texts = [(c.source_url, _text(store, Path(work), c)) for c in result.chunks]
     markers = re.compile(job["markers"], re.IGNORECASE)
-    loads = Counter(
-        url for url in web.requests.elements() if not urlsplit(url).path == "/robots.txt"
-    )
+    loads = Counter(url for url in web.requests.elements() if urlsplit(url).path != "/robots.txt")
     pages = {url: "\n\n".join(t for u, t in texts if u == url) for url, _ in texts}
     useful_pages = sum(_is_useful(text, markers) for text in pages.values())
     read = [text[:READ_CHARS] for _, text in texts]

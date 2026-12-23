@@ -30,10 +30,10 @@ import logging
 import socket
 import threading
 import time
+from collections.abc import Awaitable, Callable
 from concurrent.futures import Future
-from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, replace
-from typing import Awaitable, Callable, Protocol
+from typing import Protocol
 from urllib.parse import urlparse
 
 from adh.junk import matches_domain
@@ -416,7 +416,7 @@ class CrawlService:
         async with self._semaphore:
             try:
                 loaded = await self._load(request)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Per-request timeout: do NOT tear down the shared browser.
                 logger.warning("Crawl timed out for %s", request.url)
                 return _respond(request, error="Page load timed out")
@@ -494,7 +494,7 @@ class CrawlService:
             browser_error = _result_error(result)
             if is_browser_missing_error(browser_error):
                 raise RuntimeError(browser_error)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise
         except Exception as exc:  # noqa: BLE001 - classified here
             await self._recover()
@@ -513,7 +513,7 @@ class CrawlService:
             timeout=self.config.request_timeout,
         )
 
-    def run_coroutine(self, coro) -> "Future":
+    def run_coroutine(self, coro) -> Future:
         """Schedule ``coro`` on the service loop; return its concurrent Future.
 
         The bridge other components (the router) use to drive async work on the
@@ -534,7 +534,7 @@ class CrawlService:
             return _respond(request, error=f"service unavailable: {exc}")
         try:
             return future.result(timeout=budget)
-        except FutureTimeoutError:
+        except TimeoutError:
             future.cancel()
             return _respond(request, error="request timed out at the bridge")
         except Exception as exc:  # noqa: BLE001 - surface as an error response
@@ -554,7 +554,7 @@ class CrawlService:
 
         try:
             self.run_coroutine(_shutdown()).result(timeout=self.config.browser_init_timeout)
-        except (RuntimeError, FutureTimeoutError) as exc:
+        except (RuntimeError, TimeoutError) as exc:
             logger.warning("Crawler shutdown incomplete: %s", exc)
         finally:
             self._loop.call_soon_threadsafe(self._loop.stop)
