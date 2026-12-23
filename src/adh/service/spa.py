@@ -6,41 +6,34 @@ routing logic lives in exactly one place.
 
 from __future__ import annotations
 
-import os
+from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 
-def find_frontend_dist() -> str | None:
+def find_frontend_dist() -> Path | None:
     """Locate a built frontend: ./frontend/dist or the sibling adh-frontend repo."""
-    local = os.path.join(os.getcwd(), "frontend/dist")
-    if os.path.exists(local):
-        return local
-    sibling = os.path.join(os.path.dirname(os.getcwd()), "adh-frontend", "dist")
-    if os.path.exists(sibling):
-        return sibling
-    return None
+    candidates = (Path.cwd() / "frontend/dist", Path.cwd().parent / "adh-frontend/dist")
+    return next((dist for dist in candidates if dist.exists()), None)
 
 
-def mount_spa(app: FastAPI, dist_dir: str | None = None) -> None:
+def mount_spa(app: FastAPI, dist_dir: str | Path | None = None) -> None:
     """Serve the SPA with API-path passthrough. No-op when no build exists."""
-    frontend_dist = dist_dir or find_frontend_dist()
-    if frontend_dist is None:
+    found = dist_dir or find_frontend_dist()
+    if found is None:
         return
+    dist = Path(found).resolve()
 
-    app.mount(
-        "/assets",
-        StaticFiles(directory=os.path.join(frontend_dist, "assets")),
-        name="assets",
-    )
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
 
     @app.get("/{catchall:path}", include_in_schema=False)
     def serve_spa(catchall: str):
-        if catchall.startswith(("api/", "api", "docs", "openapi.json", "healthz", "usage")):
+        if catchall.startswith(("api", "docs", "openapi.json", "healthz", "usage")):
             raise HTTPException(status_code=404, detail="Not Found")
-        file_path = os.path.join(frontend_dist, catchall)
-        if catchall and os.path.exists(file_path) and os.path.isfile(file_path):
-            return FileResponse(file_path)
-        return FileResponse(os.path.join(frontend_dist, "index.html"))
+        # The path comes from the client, and this route needs no key: "..", an absolute
+        # path or a link out of the build must not reach another file of this machine.
+        file_path = (dist / catchall).resolve()
+        inside = file_path.is_relative_to(dist) and file_path.is_file()
+        return FileResponse(file_path if inside else dist / "index.html")

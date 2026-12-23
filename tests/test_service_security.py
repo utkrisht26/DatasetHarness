@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from argparse import Namespace
+from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from adh import cli
 from adh.service.app import create_app
 from adh.service.security import is_loopback_host
+from adh.service.spa import mount_spa
 from adh.settings import SERVICE_API_KEY_ENV
 
 
@@ -108,3 +111,25 @@ def test_cli_refuses_unauthenticated_non_loopback_bind(monkeypatch, tmp_path, ca
 
     assert cli._cmd_serve(args) == 2
     assert "refusing unauthenticated service" in capsys.readouterr().err
+
+
+def test_frontend_route_serves_nothing_outside_the_build(tmp_path) -> None:
+    """It needs no key, so ``/..`` or ``//etc/passwd`` would hand out any file here."""
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("the app")
+    (dist / "logo.svg").write_text("the logo")
+    secret = tmp_path / ".env"
+    secret.write_text("ADH_API_KEY=secret")
+    (dist / "link").symlink_to(secret)
+    app = FastAPI()
+    mount_spa(app, str(dist))
+    [route] = [r for r in app.routes if getattr(r, "path", "") == "/{catchall:path}"]
+
+    def served(path: str) -> str:
+        return Path(route.endpoint(path).path).read_text()
+
+    assert served("logo.svg") == "the logo"
+    assert served("runs/abc") == "the app"
+    for path in ("../.env", "assets/../../.env", str(secret), "link"):
+        assert served(path) == "the app"
