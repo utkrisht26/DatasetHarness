@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import shutil
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -27,6 +28,7 @@ from typing import Literal
 from adh.channels.base import Channel
 from adh.contract import JobSpec, SourceChannel, check_job_spec, is_media_modality
 from adh.contract.validation import JobSpecError
+from adh.discovery.agent import RESEARCH_CACHE
 from adh.discovery.approval import ApprovalDecision, Approver, AutoApprover
 from adh.discovery.models import FetchPlan
 from adh.generation.generator import Generator
@@ -52,6 +54,18 @@ _STALLED_ROUNDS = 2  # rounds without a single new record before giving up
 _EXTERNAL = frozenset({SourceChannel.WEB, SourceChannel.DATASETS})
 # Changing one of these makes the stored plan answer a different question.
 _PLAN_FIELDS = ("description", "modality", "languages", "discovery", "allowed_licenses")
+# What an earlier run left to continue from. In this order: deleting can be interrupted too,
+# and then whatever is left still belongs together, or is refused for another spec.
+_RUN_STATE = (
+    "engine_b_state.json",
+    "engine_b_verified.jsonl",
+    "engine_b_dead_letter.jsonl",
+    "state.json",
+    "manifest.jsonl",
+    "approval.json",
+    "plan.json",
+    "spec.json",
+)
 
 
 @dataclass
@@ -77,7 +91,6 @@ class _Run:
     generator: Generator | None
     judge: JudgePanel | None
     base_dir: Path | None
-    resume: bool
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -85,14 +98,9 @@ class _Run:
         return is_media_modality(self.spec.modality)
 
     def acquire(self, plan: FetchPlan, **kwargs) -> EngineAResult:
-        decision = self._decide(plan)
-        result = resume_run(
-            self.work, decision, channels=self.channels, resume=self.resume, **kwargs
-        )
-        self.resume = True  # whatever comes next builds on this
-        return result
+        return resume_run(self.work, self._decide(plan), channels=self.channels, **kwargs)
 
-    def build(self, *, first: bool, n_seeds: int | None) -> EngineBResult:
+    def build(self, *, n_seeds: int | None) -> EngineBResult:
         # A tracker per build: each one adds its own spend to the durable total.
         return run_engine_b(
             self.spec,
@@ -101,7 +109,6 @@ class _Run:
             judge=self.judge,
             usage=UsageTracker(),
             n_seeds=n_seeds,
-            resume=self.resume if first else True,
             schema_base_dir=self.base_dir,
         )
 
@@ -109,7 +116,7 @@ class _Run:
         """The approval for ``plan``; asks again only about sources nobody has seen."""
         path = self.work / "approval.json"
         stored = {"seen": [], "approved": [], "synthesis": None}
-        if self.resume and path.exists():
+        if path.exists():
             stored = json.loads(path.read_text(encoding="utf-8"))
         seen, approved = set(stored["seen"]), set(stored["approved"])
         synthesis = stored["synthesis"]
@@ -160,8 +167,9 @@ def make_dataset(
         generator=generator,
         judge=judge,
         base_dir=schema_base_dir,
-        resume=not fresh,
     )
+    if fresh:
+        _start_over(run.work)
 
     def finish(outcome: Outcome, reason: str, build=None, rounds=0) -> MakeResult:
         return MakeResult(
@@ -187,7 +195,7 @@ def make_dataset(
         return finish("no_sources", "no source could be fetched")
 
     n_seeds: int | None = None
-    result = run.build(first=True, n_seeds=n_seeds)
+    result = run.build(n_seeds=n_seeds)
     rounds = stalled = 0
     while True:
         have = _delivered(result)
@@ -213,32 +221,41 @@ def make_dataset(
             if stopped:
                 return finish("paused", stopped, result, rounds)
             n_seeds = (n_seeds or target * SEED_OVERSAMPLE) * 2
-        result = run.build(first=False, n_seeds=n_seeds)
+        result = run.build(n_seeds=n_seeds)
         stalled = stalled + 1 if _delivered(result) <= have else 0
 
 
 # --------------------------------------------------------------------- steps
+def _start_over(work: Path) -> None:
+    """Forget the earlier run before anything new is written.
+
+    Clearing its files one by one, as each step reaches them, left a run that was interrupted
+    in between with the new spec next to the old plan and records. Downloaded pictures stay:
+    they are found again by their source's id.
+    """
+    shutil.rmtree(work / RESEARCH_CACHE, ignore_errors=True)
+    for name in _RUN_STATE:
+        (work / name).unlink(missing_ok=True)
+
+
 def _plan(run: _Run, usage: UsageTracker | None) -> FetchPlan:
     """The stored plan when there is one: discovery costs calls and may answer differently."""
-    if run.resume:
-        stored, plan = load_spec(run.work), load_plan(run.work)
-        if stored is not None and plan is not None:
-            changed = [
-                name for name in _PLAN_FIELDS if getattr(stored, name) != getattr(run.spec, name)
-            ]
-            if changed:
-                raise JobSpecError(
-                    f"{run.work} holds a run made with a different {', '.join(changed)}; "
-                    "start over with --fresh, or choose another --work-dir"
-                )
-            if stored != run.spec:
-                save_spec(run.work, run.spec)  # e.g. a larger target: the plan still fits
-            if plan.sources or plan.synthesis_aspects:
-                logger.info("continuing the run in %s", run.work)
-                return plan
-    return plan_run(
-        run.spec, work_dir=run.work, agent=run.agent, usage=usage, resume=run.resume
-    ).plan
+    stored, plan = load_spec(run.work), load_plan(run.work)
+    if stored is not None and plan is not None:
+        changed = [
+            name for name in _PLAN_FIELDS if getattr(stored, name) != getattr(run.spec, name)
+        ]
+        if changed:
+            raise JobSpecError(
+                f"{run.work} holds a run made with a different {', '.join(changed)}; "
+                "start over with --fresh, or choose another --work-dir"
+            )
+        if stored != run.spec:
+            save_spec(run.work, run.spec)  # e.g. a larger target: the plan still fits
+        if plan.sources or plan.synthesis_aspects:
+            logger.info("continuing the run in %s", run.work)
+            return plan
+    return plan_run(run.spec, work_dir=run.work, agent=run.agent, usage=usage).plan
 
 
 def _has_enough_to_start(acquired: EngineAResult) -> bool:

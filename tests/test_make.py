@@ -160,6 +160,35 @@ def test_a_different_question_needs_a_fresh_start(eyes, tmp_path):  # noqa: F811
     assert _make(tmp_path, 1, spec=other, fresh=True).outcome == "complete"
 
 
+def test_a_fresh_start_forgets_the_old_records(eyes, tmp_path):  # noqa: F811
+    """The new dataset was made of the old one's records, and called complete."""
+    before = _make(tmp_path, 2)
+    boats = _spec(2).model_copy(update={"description": "pictures of boats"})
+    eyes.off_topic = set(map(_colour, before.build.records))
+
+    after = _make(tmp_path, 2, spec=boats, fresh=True)
+
+    assert after.outcome == "complete"
+    assert not eyes.off_topic & set(map(_colour, after.build.records))
+
+
+def test_a_fresh_start_stays_fresh_when_it_is_interrupted(eyes, tmp_path):  # noqa: F811
+    _make(tmp_path, 1)
+    boats = _spec(1).model_copy(update={"description": "pictures of boats"})
+
+    class Interrupted(Agent):
+        def discover(self, spec, work_dir):
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        _make(tmp_path, 1, spec=boats, fresh=True, agent=Interrupted())
+    agent = Agent()
+
+    assert _make(tmp_path, 1, spec=boats, agent=agent).outcome == "complete"
+    assert agent.discovered == 1  # the old plan was not taken for the new job's
+    assert len(eyes.captioned) == 2
+
+
 def test_declined_sources_stay_declined_after_a_restart(eyes, tmp_path):  # noqa: F811
     from adh.discovery.approval import ApprovalDecision, CallbackApprover
 
