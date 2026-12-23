@@ -9,22 +9,14 @@ network, no model calls.
 
 :func:`assert_publishable` turns a report into a hard gate before
 :func:`adh.delivery.publish.publish_dataset`.
-
-The downstream-lift probe (:class:`LiftProbe`, :class:`EmbeddingLiftProbe`) is a
-**proxy**: it measures cosine separation between aspect clusters vs random pairs in
-embedding space. A true fine-tune-lift probe — train on one aspect cluster, evaluate
-against a matched control, measure the eval delta (OUTLINE §4.2: "the only evaluation
-that ultimately matters") — is future work; this is the cheap geometric stand-in.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import random
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
-from itertools import combinations
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -422,108 +414,3 @@ def _length_stats(values: list[int]) -> LengthStats:
         p95=pct(0.95),
         maximum=ordered[-1],
     )
-
-
-# --- downstream-lift probe (geometric proxy; see module docstring) -------------
-
-
-class LiftProbe(Protocol):
-    """Port for downstream-lift probes: higher = aspects separate more."""
-
-    def measure(self, groups: Mapping[str, Sequence[str]], *, seed: int = 0) -> float:
-        """Return a lift score over texts grouped by aspect."""
-        ...
-
-
-def cosine(a: Sequence[float], b: Sequence[float]) -> float:
-    """Cosine similarity; zero vectors score 0 rather than raising."""
-    dot = sum(x * y for x, y in zip(a, b))
-    norm_a = sum(x * x for x in a) ** 0.5
-    norm_b = sum(y * y for y in b) ** 0.5
-    if norm_a == 0.0 or norm_b == 0.0:
-        return 0.0
-    return dot / (norm_a * norm_b)
-
-
-def cosine_separation(
-    embeddings_by_group: Mapping[str, Sequence[Sequence[float]]],
-    *,
-    pairs_per_group: int = 50,
-    seed: int = 0,
-) -> float:
-    """Mean within-aspect cosine minus mean random cross-aspect cosine.
-
-    The pure-math core of :class:`EmbeddingLiftProbe`: feed embeddings keyed by
-    aspect cluster. Needs >=2 groups with >=2 vectors each; anything degenerate
-    returns 0.0 (no contrast measurable). Sampling is seeded, so scores are
-    reproducible.
-    """
-    usable = {g: list(vecs) for g, vecs in embeddings_by_group.items() if len(vecs) >= 2}
-    if len(usable) < 2:
-        return 0.0
-
-    rng = random.Random(seed)
-    same_group: list[float] = []
-    for vecs in usable.values():
-        pairs = [(i, j) for i, j in combinations(range(len(vecs)), 2)]
-        if len(pairs) > pairs_per_group:
-            pairs = rng.sample(pairs, pairs_per_group)
-        same_group.extend(cosine(vecs[i], vecs[j]) for i, j in pairs)
-
-    labels = [g for g, vecs in usable.items() for _ in vecs]
-    pool = [vec for vecs in usable.values() for vec in vecs]
-    cross: list[float] = []
-    n_cross_target = pairs_per_group * len(usable)
-    attempts = 0
-    while len(cross) < n_cross_target and attempts < n_cross_target * 20:
-        attempts += 1
-        i, j = rng.randrange(len(pool)), rng.randrange(len(pool))
-        if labels[i] != labels[j]:
-            cross.append(cosine(pool[i], pool[j]))
-    if not same_group or not cross:
-        return 0.0
-
-    return sum(same_group) / len(same_group) - sum(cross) / len(cross)
-
-
-@dataclass
-class EmbeddingLiftProbe:
-    """Embedding-space lift probe over ``sentence-transformers`` (extra ``adh[evals]``).
-
-    **Honest caveat:** this measures geometric separability of aspect clusters in
-    embedding space — a cheap proxy for downstream lift. It does NOT train on a
-    cluster and measure eval improvement; that true fine-tune-lift probe is future
-    work. Importantly, separability can overstate lift (embeddings may separate
-    facets a small fine-tune cannot exploit) and cannot understate it reliably.
-    """
-
-    model_name: str = "sentence-transformers/all-MiniLM-L6-v2"
-    batch_size: int = 32
-    pairs_per_group: int = 50
-    _model: Any = field(default=None, repr=False, compare=False)  # lazy ST model cache
-
-    def measure(self, groups: Mapping[str, Sequence[str]], *, seed: int = 0) -> float:
-        model = self._ensure_model()
-        texts: list[str] = []
-        grouped: dict[str, list[int]] = {}
-        for group, group_texts in groups.items():
-            start = len(texts)
-            texts.extend(str(t) for t in group_texts)
-            grouped[group] = list(range(start, len(texts)))
-        if not any(len(idxs) >= 2 for idxs in grouped.values()):
-            return 0.0  # need >=2 texts per aspect for within-aspect pairs
-        vectors = model.encode(texts, batch_size=self.batch_size, convert_to_numpy=True)
-        by_group = {g: [vectors[i] for i in idxs] for g, idxs in grouped.items() if len(idxs) >= 2}
-        return cosine_separation(by_group, pairs_per_group=self.pairs_per_group, seed=seed)
-
-    def _ensure_model(self) -> Any:
-        if self._model is None:
-            try:
-                from sentence_transformers import SentenceTransformer  # type: ignore
-            except ImportError as exc:
-                raise RuntimeError(
-                    "EmbeddingLiftProbe requires 'sentence-transformers'; "
-                    "install with: pip install 'adh[evals]'"
-                ) from exc
-            self._model = SentenceTransformer(self.model_name)
-        return self._model

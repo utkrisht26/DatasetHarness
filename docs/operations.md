@@ -159,7 +159,7 @@ with `monkeypatch.setenv`.
 
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs the pre-commit hooks and the
 full test suite on every pull request and on pushes to `main`. It installs every extra except
-`evals` and `webvideo`, plus spaCy's `en_core_web_lg` model for Presidio.
+`webvideo`, plus spaCy's `en_core_web_lg` model for Presidio.
 
 ## The service surface
 

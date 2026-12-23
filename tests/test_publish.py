@@ -18,7 +18,6 @@ import pytest
 from adh.contract import Record, SourceChannel, VerifiabilityTier
 from adh.delivery import (
     assert_publishable,
-    cosine_separation,
     emit_docs,
     evaluate_dataset,
     publish_dataset,
@@ -469,32 +468,6 @@ def test_report_renders_markdown_table(tmp_path):
     assert "duplicate_rate" in md
     assert "schema_validation_pass_rate" in md
     assert "contamination_residuals" in md
-
-
-# --- downstream-lift probe ----------------------------------------------------
-
-
-def test_cosine_separation_clusters_vs_random_pairs():
-    groups = {
-        "aspect_a": [[1.0, 0.0], [0.98, 0.19], [1.0, 0.05]],
-        "aspect_b": [[0.0, 1.0], [0.19, 0.98], [0.05, 1.0]],
-    }
-    separation = cosine_separation(groups, pairs_per_group=10, seed=0)
-    assert separation > 0.8  # within-aspect pairs ~cos 1, cross pairs ~cos 0
-
-
-def test_cosine_separation_degenerate_input_is_zero():
-    assert cosine_separation({"only": [[1.0, 0.0], [0.0, 1.0]]}) == 0.0
-    assert cosine_separation({}) == 0.0
-
-
-def test_embedding_lift_probe_requires_optional_extra(monkeypatch):
-    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
-    from adh.delivery import EmbeddingLiftProbe
-
-    probe = EmbeddingLiftProbe(model_name="fake/model")
-    with pytest.raises(RuntimeError, match=r"adh\[evals\]"):
-        probe.measure({"a": ["one two", "three four"], "b": ["five six", "seven eight"]})
 
 
 # ------------------------------------------------- unknown-license publish gate

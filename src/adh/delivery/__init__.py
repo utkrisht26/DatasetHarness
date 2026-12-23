@@ -10,13 +10,10 @@ from __future__ import annotations
 from .docs import croissant_json, dataset_card_md, datasheet_md, emit_docs
 from .evals import (
     DatasetQualityReport,
-    EmbeddingLiftProbe,
     LengthStats,
-    LiftProbe,
     NotPublishableError,
     PIIRedactor,
     assert_publishable,
-    cosine_separation,
     evaluate_dataset,
 )
 from .publish import (
@@ -45,9 +42,6 @@ __all__ = [
     "assert_publishable",
     "NotPublishableError",
     "PIIRedactor",
-    "LiftProbe",
-    "EmbeddingLiftProbe",
-    "cosine_separation",
     # 4.3 publishing
     "publish_dataset",
     "PublishResult",
