@@ -42,6 +42,7 @@ from adh.llm import (
 )
 from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
+    JUDGE_APPEAL,
     JUDGE_BELONGS,
     JUDGE_OWN_ANSWER,
     MAX_CHECKS,
@@ -248,8 +249,9 @@ class LlmJuryPanel:
             used.append(model_id)
             for d in dimensions:
                 per_dim[d].append(scores[d])
-            wrong = _wrong_statements(payload, source) if accuracy else []
-            objections.extend(f"{model_id}: {statement}" for statement in wrong)
+            wrong = _wrong_statements(payload, source) if accuracy else {}
+            upheld = self._upheld(model_id, wrong, source) if wrong and source else wrong
+            objections.extend(f"{model_id}: {objection}" for objection in upheld.values())
             objections.extend(
                 f"{model_id} scored {d} {scores[d]:g}: {_reason(payload, note)}"
                 for d in dimensions
@@ -264,6 +266,47 @@ class LlmJuryPanel:
             return PanelResult(scores={d: 0.0 for d in dimensions}, models=())
         mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}
         return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
+
+    def _upheld(self, objector: str, disputed: dict[str, str], source: str) -> dict[str, str]:
+        """The objections that the next judge cannot answer with words of the source.
+
+        The last judge has the last word. It is not symmetrical because judges are not:
+        qwen3-vl:4b cleared none of seven invented statements and most of gemma3:4b's
+        mistakes, while gemma3:4b cleared two of the seven.
+        """
+        from langchain_core.messages import HumanMessage
+
+        order = list(self._judges)
+        after = order[order.index(objector) + 1 :]
+        if not after:
+            return disputed
+        other = after[0]
+        claims = list(disputed)
+        prompt = JUDGE_APPEAL.format(
+            source=source, statements="\n".join(f"{n}. {c}" for n, c in enumerate(claims, 1))
+        )
+        try:
+            reply = self._call(
+                other,
+                self._judges[other],
+                [HumanMessage(content=prompt)],
+                schema=_APPEAL_SCHEMA,
+                max_tokens=_MAX_TOKENS,
+            )
+        except ModelUnavailableError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - unanswered, so the objections stand
+            logger.warning("judge %s gave no second opinion: %s", other, exc)
+            return disputed
+        answered = set()
+        for check in _checks(_first_object(message_text(reply)) or {}):
+            n = check.get("n")
+            if isinstance(n, int) and 0 < n <= len(claims) and _verdict(check) == "right":
+                if _backed_by(source, claims[n - 1], str(check.get("fact", ""))):
+                    answered.add(claims[n - 1])
+        if answered:
+            logger.info("%s answers objections of %s: %s", other, objector, sorted(answered))
+        return {claim: why for claim, why in disputed.items() if claim not in answered}
 
     def off_topic(self, dataset: str, question: str) -> str | None:
         """Why ``question`` has no place in a dataset described as ``dataset``, if a judge says so.
@@ -369,18 +412,49 @@ _CHECKS_SCHEMA = {
 }
 
 
-def _wrong_statements(payload: dict, source: str | None = None) -> list[str]:
-    """What the judge marked wrong, and what it called right with words the source lacks."""
+_APPEAL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "checks": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_CHECKS,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "n": {"type": "integer"},
+                    "fact": {"type": "string", "maxLength": 160},
+                    "verdict": {"type": "string", "enum": ["right", "wrong"]},
+                },
+                "required": ["n", "fact", "verdict"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["checks"],
+    "additionalProperties": False,
+}
+
+
+def _checks(payload: dict) -> list[dict]:
     checks = payload.get("checks")
-    found = []
-    for check in checks if isinstance(checks, list) else []:
-        if not isinstance(check, dict):
-            continue
+    return [c for c in checks if isinstance(c, dict)] if isinstance(checks, list) else []
+
+
+def _verdict(check: dict) -> str:
+    return str(check.get("verdict")).strip().lower()
+
+
+def _wrong_statements(payload: dict, source: str | None = None) -> dict[str, str]:
+    """Statement -> objection: those the judge marked wrong, and those it called right with
+    words that the source does not contain."""
+    found = {}
+    for check in _checks(payload):
         claim, fact = str(check.get("claim", "")), str(check.get("fact", ""))
-        if str(check.get("verdict")).strip().lower() == "wrong":
-            found.append(f'"{claim}" is wrong: {fact}')
+        if _verdict(check) == "wrong":
+            found[claim] = f'"{claim}" is wrong: {fact}'
         elif source and not _backed_by(source, claim, fact):
-            found.append(f'"{claim}" is not in the source')
+            found[claim] = f'"{claim}" is not in the source'
     return found
 
 
@@ -396,8 +470,8 @@ def _backed_by(source: str, claim: str, quote: str) -> bool:
     if not words:
         return False
     text = _QUOTE_WORD_RE.findall(_plain(source))
-    starts = range(0, max(1, len(text) - _QUOTE_WINDOW + 1), _QUOTE_WINDOW // 4)
-    best = max(len(words.intersection(text[i : i + _QUOTE_WINDOW])) for i in starts)
+    starts = range(0, len(text), _QUOTE_WINDOW // 4)
+    best = max((len(words.intersection(text[i : i + _QUOTE_WINDOW])) for i in starts), default=0)
     return best / len(words) >= _QUOTE_SHARE
 
 

@@ -97,6 +97,11 @@ text and for images with captions, and never ships filler.
   answers of a small test set and gemma3:4b four. On the fifth gemma quoted the claim itself, so
   the quote is looked up in the source, which makes five. Of the five faithful answers gemma kept
   all and qwen four.
+- **Objections can be answered** (`_upheld`). gemma3:4b also rejected true records, once while
+  quoting the sentence that proves the claim. The next judge now looks at the disputed statement
+  alone, and its answer counts only with words found in the source. qwen3-vl:4b upheld all seven
+  objections to invented statements and cleared three of four to true ones. The other way round
+  gemma3:4b cleared two of the seven, so the last judge in `judge_config.models` has the last word.
 - **A question must belong in the dataset** (`LlmJuryPanel.off_topic`). A job on Roman aqueducts
   kept a correct record on Costa Rica. Telling the writer to pass over such material did nothing.
   The judges are now asked only that, about the question alone, in about 4 s each: on 11 questions

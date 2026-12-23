@@ -460,6 +460,74 @@ def test_support_copied_from_the_source_stands(monkeypatch, claim, quote):
     assert _ask(_panel(monkeypatch, a=judge), source=SOURCE).objections == ()
 
 
+CLAIM = "The bridge of Segovia is 28.5 m high"
+DISPUTED = json.dumps(
+    {
+        "checks": [{"claim": CLAIM, "fact": "a height of 28.5m", "verdict": "wrong"}],
+        "helpfulness": 5,
+        "truthfulness": 2,
+    }
+)
+
+
+def test_support_is_found_at_the_very_end_of_a_long_source(monkeypatch):
+    source = "Water was scarce in the old town before anyone thought of building. " * 20
+    checks = [{"claim": "It has 167 arches", "fact": "totalling 167 arches", "verdict": "right"}]
+    judge = Scripted(json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}))
+
+    result = _ask(_panel(monkeypatch, a=judge), source=source + "Totalling 167 arches.")
+
+    assert result.objections == ()
+
+
+def _answer(fact: str, verdict: str = "right") -> str:
+    return json.dumps({"checks": [{"n": 1, "fact": fact, "verdict": verdict}]})
+
+
+def test_an_objection_falls_when_another_judge_finds_the_words(monkeypatch):
+    """gemma3:4b rejected true statements while quoting the sentence that proves them."""
+    fine = {"claim": CLAIM, "fact": "reaches a height of 28.5m", "verdict": "right"}
+    a = Scripted(DISPUTED)
+    b = Scripted(
+        _answer("the bridge of Segovia reaches a height of 28.5m"),
+        json.dumps({"checks": [fine], "helpfulness": 5, "truthfulness": 5}),
+    )
+
+    result = _ask(_panel(monkeypatch, a=a, b=b), source=SOURCE)
+
+    assert result.objections == () and result.models == ("a", "b")
+    assert f"1. {CLAIM}" in _prompts(b)[0]
+
+
+def test_the_last_judge_has_the_last_word(monkeypatch):
+    fine = {"claim": CLAIM, "fact": "reaches a height of 28.5m", "verdict": "right"}
+    a = Scripted(json.dumps({"checks": [fine], "helpfulness": 5, "truthfulness": 5}))
+
+    result = _ask(_panel(monkeypatch, a=a, b=Scripted(DISPUTED)), source=SOURCE)
+
+    assert result.objections and len(a.calls) == 1
+
+
+@pytest.mark.parametrize(
+    "second_opinion",
+    [
+        _answer("the bridge of Segovia reaches a height of 28.5m", "wrong"),
+        _answer(
+            "The bridge of Segovia measures 28.5 m from its foundation"
+        ),  # not the source's words
+        _answer("not in the source"),
+        "I agree with it.",
+        json.dumps({"checks": [{"n": 7, "fact": "a height of 28.5m", "verdict": "right"}]}),
+    ],
+)
+def test_an_objection_stands_without_words_from_the_source(monkeypatch, second_opinion):
+    panel = _panel(monkeypatch, a=Scripted(DISPUTED), b=Scripted(second_opinion))
+
+    [objection] = _ask(panel, source=SOURCE).objections
+
+    assert CLAIM in objection
+
+
 def test_style_only_rubrics_need_no_answer_of_the_judges_own(monkeypatch):
     judge = Scripted(_grades(vividness=5))
 

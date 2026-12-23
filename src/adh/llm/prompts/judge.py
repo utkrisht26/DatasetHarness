@@ -112,6 +112,20 @@ JUDGE_CHECK_SOURCE = (
     '{{"checks": [{{"claim": "...", "fact": "...", "verdict": "right"}}], {keys}}}.'
 )
 
+# A second look at statements that one judge disputes, by another. Placeholders: {source},
+# {statements}. gemma3:4b called a "clear corridor" beside aqueducts wrong and quoted the very
+# sentence that proves it. Such objections cost good records, so they can be answered, but only
+# with words that the jury finds in the source.
+JUDGE_APPEAL = (
+    "<source>\n{source}\n</source>\n\n"
+    "Does the SOURCE say what these statements say? Other words for the same thing are fine. A "
+    "name, figure, date or cause that the SOURCE does not give is not.\n{statements}\n\n"
+    "For each write in `checks` its number `n`, the `fact`: the words of the SOURCE that say it, "
+    'copied, or "not in the source", and `verdict`: "right" if the SOURCE says all of it, else '
+    '"wrong". Return ONLY a JSON object: '
+    '{{"checks": [{{"n": 1, "fact": "...", "verdict": "right"}}]}}.'
+)
+
 # The reply when accuracy is not graded, as for stories, whose statements need not be true.
 JUDGE_REASON = (
     "First give your `reasoning` in one or two sentences. Then score. Return ONLY a JSON object: "
