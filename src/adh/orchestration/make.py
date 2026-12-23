@@ -48,6 +48,8 @@ Outcome = Literal["complete", "paused", "short", "no_sources"]
 _BUILD_DONE = frozenset({"completed", "no_records"})
 _ACQUIRED = frozenset({"completed", "no_sources"})
 _UNREACHABLE = "sources_unreachable"
+# Limits on what a run may use up in all: running it again starts from what is already used.
+_USED_UP = frozenset({"max_pages_scraped", "max_llm_tokens", "max_cost_usd", "max_storage_mb"})
 # Assume at least this share of further assets is kept, however bad the first batch was.
 _MIN_KEEP_RATE = 0.2
 _STALLED_ROUNDS = 2  # rounds without a single new record before giving up
@@ -189,7 +191,7 @@ def make_dataset(
     acquired = run.acquire(plan)
     if acquired.exit_reason not in _ACQUIRED and not _has_enough_to_start(acquired):
         run.notes.extend(acquired.notes)
-        return finish("paused", f"acquisition stopped: {acquired.exit_reason}")
+        return finish("paused", _stopped("acquisition", acquired.exit_reason))
     if not acquired.chunks and not acquired.handoffs:
         run.notes.extend(acquired.notes)
         return finish("no_sources", "no source could be fetched")
@@ -202,7 +204,7 @@ def make_dataset(
         if have >= target:
             return finish("complete", f"{have} record(s)", result, rounds)
         if result.exit_reason not in _BUILD_DONE:
-            return finish("paused", f"the build stopped: {result.exit_reason}", result, rounds)
+            return finish("paused", _stopped("the build", result.exit_reason), result, rounds)
         if stalled >= _STALLED_ROUNDS:
             return finish("short", f"{stalled} rounds in a row added no record", result, rounds)
         if rounds >= max_rounds:
@@ -258,6 +260,11 @@ def _plan(run: _Run, usage: UsageTracker | None) -> FetchPlan:
     return plan_run(run.spec, work_dir=run.work, agent=run.agent, usage=usage).plan
 
 
+def _stopped(what: str, exit_reason: str) -> str:
+    remedy = f"; raise limits.{exit_reason} in the spec first" if exit_reason in _USED_UP else ""
+    return f"{what} stopped: {exit_reason}{remedy}"
+
+
 def _has_enough_to_start(acquired: EngineAResult) -> bool:
     """Sources that cannot be reached now do not hold up what earlier runs brought in."""
     return acquired.exit_reason == _UNREACHABLE and bool(acquired.chunks)
@@ -277,7 +284,7 @@ def _more_assets(run: _Run, result: EngineBResult, *, missing: int) -> tuple[boo
         return True, None
     if acquired.exit_reason not in _ACQUIRED:  # new searches would meet the same closed door
         run.notes.extend(note for note in acquired.notes if note not in run.notes)
-        return False, f"acquisition stopped: {acquired.exit_reason}"
+        return False, _stopped("acquisition", acquired.exit_reason)
     everything = tuple(a.aspect_id for a in plan.aspects)
     merged, fresh, _dry = rediscover_thin(run.spec, plan, everything, run.agent, run.notes)
     if not fresh:
@@ -299,7 +306,7 @@ def _more_text(run: _Run, result: EngineBResult) -> str | None:
     save_plan(run.work, merged)
     acquired = run.acquire(merged)
     if acquired.exit_reason not in _ACQUIRED:
-        return f"acquisition stopped: {acquired.exit_reason}"
+        return _stopped("acquisition", acquired.exit_reason)
     return None
 
 

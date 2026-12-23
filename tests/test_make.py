@@ -398,6 +398,27 @@ def test_exit_codes_tell_done_short_and_paused_apart(eyes, cli, monkeypatch, tmp
     assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "c")]) == 4
 
 
+def test_a_used_up_limit_says_that_it_has_to_be_raised(eyes, tmp_path):  # noqa: F811
+    """Only "run it again" was said, and that stopped at once, however often it was done."""
+    caption = eyes.caption
+
+    def metered(colour):
+        reply = caption(colour)
+        reply.usage_metadata = {"input_tokens": 90, "output_tokens": 10, "total_tokens": 100}
+        return reply
+
+    eyes.caption = metered
+    spec = _spec(3)
+    spec.limits.max_llm_tokens = 50
+
+    for _ in range(2):
+        paused = _make(tmp_path, 3, spec=spec)
+        assert (paused.outcome, paused.records) == ("paused", 1)
+        assert "raise limits.max_llm_tokens" in paused.reason
+    spec.limits.max_llm_tokens = 5000
+    assert _make(tmp_path, 3, spec=spec).outcome == "complete"
+
+
 def test_continuing_after_fresh_means_without_it(eyes, cli, monkeypatch, tmp_path, capsys):  # noqa: F811
     """ "The same command" starts over, and lost the work it was promised to keep."""
     _ready(monkeypatch, cli)
