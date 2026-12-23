@@ -193,6 +193,32 @@ def test_ssrf_and_domain_guards(url, kwargs, needle):
         svc.close()
 
 
+@pytest.mark.parametrize(
+    "landed, kwargs, needle",
+    [
+        ("https://www.excluded.com/a", {"exclude_domains": ("excluded.com",)}, "exclude_domains"),
+        ("https://elsewhere.org/a", {"include_domains": ("example.com",)}, "include_domains"),
+        ("http://169.254.169.254/latest", {}, "SSRF guard"),
+    ],
+)
+def test_a_redirect_does_not_lead_past_the_guards(landed, kwargs, needle):
+    """Only the requested address was checked; the text of the other page was kept."""
+
+    class Redirecting(FakeCrawler):
+        async def arun(self, url, config=None):
+            result = await super().arun(url, config)
+            result.redirected_url = landed
+            return result
+
+    svc = _service(Redirecting)
+    try:
+        response = svc.crawl(_req(**kwargs))
+        assert needle in (response.error or "")
+        assert not response.markdown
+    finally:
+        svc.close()
+
+
 def test_max_pages_safety_cap():
     fake = FakeCrawler()
     svc = _service(lambda: fake, max_pages_scraped=1)

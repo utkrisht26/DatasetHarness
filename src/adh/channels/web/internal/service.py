@@ -32,7 +32,7 @@ import threading
 import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Optional, Protocol
 from urllib.parse import urlparse
 
@@ -453,6 +453,16 @@ class CrawlService:
                 )
 
             self._pages_scraped += 1
+            landed = getattr(result, "redirected_url", None)
+            if landed and landed != request.url:
+                # A redirect must not lead where the address itself would be refused.
+                reason = self._reject_reason(replace(request, url=landed))
+                if reason is None and self.config.block_private_addresses:
+                    reason = await self._check_resolved_host(landed)
+                if reason is not None:
+                    return CrawlResponse(
+                        url=request.url, error=f"redirected: {reason}", **_echo(request)
+                    )
             markdown = getattr(getattr(result, "markdown", None), "fit_markdown", "") or ""
             return CrawlResponse(
                 url=request.url,
