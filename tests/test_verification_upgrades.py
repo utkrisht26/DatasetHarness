@@ -293,6 +293,22 @@ def test_llm_prompt_includes_reference_block_only_when_present():
     assert "<reference>\ngold answer\n</reference>" in with_ref
 
 
+def test_a_question_about_something_else_is_dropped_before_it_is_graded():
+    """A live dataset on Roman aqueducts kept a well-made record on Costa Rica."""
+
+    class Topical(RecordingJudge):
+        def off_topic(self, dataset, question):
+            self.asked = (dataset, question)
+            return "a: off topic, about Costa Rica"
+
+    judge = Topical([])
+    verdict = VerificationRouter(spec=_spec(tier=2), judge=judge).verify(_cand())
+
+    assert not verdict.kept and "Costa Rica" in verdict.reason
+    assert judge.asked == (_spec(tier=2).description, _cand().input)
+    assert not judge.calls
+
+
 def test_a_grounded_record_is_judged_against_its_source():
     from adh.generation import Candidate
     from adh.verification import VerificationRouter

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from adh.channels.web.passages import PASSAGE_CHARS, relevant_passages, split_passages
 
 
@@ -73,6 +75,29 @@ def test_lists_of_links_are_not_passages():
 
     assert passages and not any("See also" in p for p in passages)
     assert relevant_passages(f"## See also\n\n{links * 4}", ("macro hygiene",)) == []
+
+
+def test_lists_of_books_are_not_passages():
+    book = (
+        "  * Hodge, A. T. (2002). Roman Aqueducts & Water Supply. London: Duckworth. pp. 47, 93-4."
+    )
+    page = PAGE + "\n\n## Bibliography\n\n" + "\n".join([book] * 40)
+
+    passages = relevant_passages(page, ("Roman aqueducts", "macro"))
+
+    assert passages and not any("Hodge" in p for p in passages)
+
+
+@pytest.mark.parametrize(
+    "sentence",
+    [
+        "Римские акведуки снабжали город водой, и вода текла по каналу под небольшим уклоном. ",
+        "ローマの水道は都市に水を供給し、水は緩やかな勾配の水路を流れていました。",
+        "Die Wasserleitungen der Römer brachten das Wasser mit einem leichten Gefälle in die Stadt. ",
+    ],
+)
+def test_pages_in_other_languages_have_passages_too(sentence):
+    assert relevant_passages("\n\n".join([sentence * 6] * 30), ("water",))
 
 
 def test_a_passage_of_code_counts_as_something_to_read():

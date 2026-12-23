@@ -77,7 +77,9 @@ worth reading. Everything between is code, so a small local model is enough.
   the topics. Links that name the topic are followed first.
 - **A page becomes several passages**, cut at its headings, because a record is written from about
   4,000 characters. A long page grounds several different records instead of one.
-- **Lists of links are never used.** They name the topic most and explain nothing.
+- **Lists of links or books are never used.** They name the topic most and explain nothing.
+- **Each question must belong.** A page on the topic often covers its neighbours too, so the judges
+  are first asked whether a question is part of what `description` says. Keep that field precise.
 - **No browser unless a page needs one.** Pages load over plain HTTP; Chrome starts only for those
   whose text is drawn by scripts. robots.txt and a pause between requests to a site always apply.
 
@@ -108,6 +110,8 @@ these two for every role. `adh doctor` shows what is missing, and asks each mode
   LLAMA_ARG_CACHE_RAM=0 ollama serve
   ```
 
+- **One job at a time.** On a processor without a graphics card, two models answering at once
+  slow each other down about twentyfold. A job asks one at a time; a second job would not wait.
 - **Speed.** TIMING
 
 ### Live models

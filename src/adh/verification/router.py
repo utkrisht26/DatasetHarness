@@ -134,6 +134,10 @@ class VerificationRouter:
         """
         min_score = self.spec.judge_config.min_score if self.spec.judge_config else 3.5
         extras = {}
+        if candidate.media is None and hasattr(self.judge, "off_topic"):  # a cheap question first
+            elsewhere = self.judge.off_topic(self.spec.description, candidate.input)
+            if elsewhere:
+                return Verdict(False, STAGE_JURY, elsewhere, verifier_result=verifier_result)
         if candidate.media is not None and accepts_argument(self.judge.evaluate, "media_path"):
             extras["media_path"] = candidate.staged_path  # judge the caption by the picture
         elif candidate.source_text and accepts_argument(self.judge.evaluate, "source"):

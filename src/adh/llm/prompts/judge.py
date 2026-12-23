@@ -75,6 +75,18 @@ JUDGE_OWN_ANSWER_BLOCK = (
     "is not an error by itself."
 )
 
+# Asked about the question alone, before anything is graded. Placeholders: {dataset}, {question}.
+# A dataset on Roman aqueducts got a record on Costa Rica: its facts were right, so the graders
+# passed it, and the writer, told to pass over material on another subject, wrote on. Asked this
+# and nothing else, one of two 4B judges noticed every question that did not belong.
+JUDGE_BELONGS = (
+    "A dataset is described like this:\n{dataset}\n\n"
+    "Someone proposes this question for it:\n{question}\n\n"
+    "Write `subject`: what the question is about, with its place or time if it has one, in a few "
+    'words. Then `belongs`: "yes" if that is part of what the dataset is about, "no" if it is '
+    'only related to it. Return ONLY a JSON object: {{"subject": "...", "belongs": "yes"}}.'
+)
+
 # How a judge replies, when accuracy is graded. Asked for an overall view, small judges
 # forgive: gemma3:4b called "a list is searched in O(log n)" a simplification although its own
 # answer said O(n). Made to write down what is true next to each statement, the same model

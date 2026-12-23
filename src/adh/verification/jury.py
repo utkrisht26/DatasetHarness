@@ -42,6 +42,7 @@ from adh.llm import (
 )
 from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
+    JUDGE_BELONGS,
     JUDGE_OWN_ANSWER,
     MAX_CHECKS,
     render_caption_check,
@@ -70,6 +71,7 @@ _THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
 ACCURACY_DIMENSIONS = frozenset({"accuracy", "correctness", "factuality", "truthfulness"})
 ACCURACY_FLOOR = 4.0
 _OWN_ANSWER_TOKENS = 250
+_BELONGS_TOKENS = 80
 _CALL_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = (1.0, 4.0)
 _sleep = time.sleep  # indirection so tests can fast-forward the backoff
@@ -263,6 +265,33 @@ class LlmJuryPanel:
         mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}
         return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
 
+    def off_topic(self, dataset: str, question: str) -> str | None:
+        """Why ``question`` has no place in a dataset described as ``dataset``, if a judge says so.
+
+        A reply that cannot be read settles nothing: the question then counts as fitting.
+        """
+        from langchain_core.messages import HumanMessage
+
+        prompt = JUDGE_BELONGS.format(dataset=dataset, question=question)
+        for model_id, model in self._judges.items():
+            try:
+                reply = self._call(
+                    model_id,
+                    model,
+                    [HumanMessage(content=prompt)],
+                    schema=_BELONGS_SCHEMA,
+                    max_tokens=_BELONGS_TOKENS,
+                )
+            except ModelUnavailableError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - as in evaluate, a flaky judge is passed over
+                logger.warning("judge %s did not say whether a question fits: %s", model_id, exc)
+                continue
+            said = _first_object(message_text(reply)) or {}
+            if str(said.get("belongs")).strip().lower() == "no":
+                return f"{model_id}: off topic, about {said.get('subject') or 'something else'}"
+        return None
+
     def _own_answer(self, model_id: str, model, question: str) -> str:
         """What this judge says to the question, asked once per question."""
         from langchain_core.messages import HumanMessage
@@ -312,6 +341,16 @@ def _caption_messages(caption: str, dimensions: tuple[str, ...], media_path: str
     prompt = render_caption_check(caption, dimensions, medium=view.medium, frames=len(view.parts))
     return [HumanMessage(content=[*view.parts, {"type": "text", "text": prompt}])]
 
+
+_BELONGS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "subject": {"type": "string", "maxLength": 100},
+        "belongs": {"type": "string", "enum": ["yes", "no"]},
+    },
+    "required": ["subject", "belongs"],
+    "additionalProperties": False,
+}
 
 _CHECKS_SCHEMA = {
     "type": "array",
@@ -409,6 +448,10 @@ class SwapConsistencyPanel:
 
     inner: JudgePanel
 
+    def off_topic(self, dataset: str, question: str) -> str | None:
+        ask = getattr(self.inner, "off_topic", None)
+        return ask(dataset, question) if ask is not None else None
+
     def evaluate(
         self,
         *,
@@ -449,6 +492,12 @@ def accepts_argument(function, name: str) -> bool:
     except (TypeError, ValueError):
         return False
     return name in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def _first_object(text: str) -> dict | None:
+    """The first JSON object in a reply, whatever it holds."""
+    reply = _parse_reply(text, ())
+    return reply[1] if reply else None
 
 
 def _parse_reply(text: str, dimensions: tuple[str, ...]) -> tuple[dict[str, float], dict] | None:

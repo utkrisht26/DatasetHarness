@@ -233,8 +233,10 @@ produced datasets on live models. Open items are tracked in [docs/memory.md](./d
 
 - **Small models make small mistakes:** the local judges catch wrong objects, colours and actions
   well, but they can miss a wrong count. Use larger or hosted models where that matters.
-- **Web license detection:** crawled pages are currently all `"unknown"`, which blocks public
-  publishing of web-derived data until license detection lands.
+- **Small models should not write from memory:** without a source to check against, false details
+  get past judges of the same size. Give local text jobs the `web` channel, as the example does.
+- **Web license detection:** only pages found through Wikipedia carry a known license. Others are
+  `"unknown"`, which blocks public publishing until license detection lands.
 - **Cost metering:** `cost_usd` comes back empty from OpenRouter responses, so the cost limit
   cannot trip on that provider yet.
 

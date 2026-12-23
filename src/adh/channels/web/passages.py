@@ -21,12 +21,14 @@ from dataclasses import dataclass
 PASSAGE_CHARS = 3_500  # with its headings, under what the generator reads
 MAX_PASSAGES_PER_PAGE = 6
 _MIN_CHARS = 400  # a shorter piece joins its neighbour instead of standing alone
-_FULL_LINE_WORDS = 12  # a line this long says something; a menu entry or a link does not
+_FULL_LINE_WORDS = 12  # a line this long may say something; a menu entry or a link does not
 _MIN_SUBSTANCE = 0.65  # share of the words that must stand in such lines, or in code
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
 _TITLE_RE = re.compile(r"^#\s.*$", re.MULTILINE)
 _WORD_RE = re.compile(r"[a-z0-9]+")
+# In any script; those written without spaces count by the character.
+_ANY_WORD_RE = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[^\W_]+")
 
 
 def relevant_passages(
@@ -37,8 +39,9 @@ def relevant_passages(
     A page that fits in one passage is returned as it is. When nothing matches, the
     opening is returned: a page can cover a topic in words of its own.
 
-    Lists of links are left out, even if that leaves nothing. "See also" names the topic in
-    every line and explains nothing, and a model given one to write from makes up the rest.
+    Lists of links or of books are left out, even if that leaves nothing. "See also" names the
+    topic in every line and explains nothing, and a model that has to write from it makes
+    things up.
     """
     if len(markdown) <= PASSAGE_CHARS + _MIN_CHARS:
         return [markdown]
@@ -124,16 +127,23 @@ def _blocks(markdown: str) -> list[str]:
 
 
 def _substance(body: str) -> float:
-    """The share of a passage's words that stand in full lines or in code."""
+    """The share of a passage's words that stand in sentences or in code.
+
+    No list of headings to skip ("References"), which would hold for one language and site.
+    A line of a sentence is long and mostly plain words; one that cites a book is long too,
+    but made of names, titles and numbers.
+    """
     full = total = 0
     fenced = False
     for line in body.splitlines():
         if line.lstrip().startswith("```"):
             fenced = not fenced
             continue
-        n = len(_WORD_RE.findall(line.lower()))
-        total += n
-        full += n if fenced or n >= _FULL_LINE_WORDS else 0
+        words = _ANY_WORD_RE.findall(line)
+        plain = sum(1 for word in words if word[0].isalpha() and not word[0].isupper())
+        total += len(words)
+        if fenced or (len(words) >= _FULL_LINE_WORDS and plain >= len(words) / 2):
+            full += len(words)
     return full / total if total else 0.0
 
 

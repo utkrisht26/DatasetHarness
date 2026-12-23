@@ -387,6 +387,32 @@ def test_evidence_takes_the_place_of_the_judges_memory(monkeypatch, evidence):
     assert next(iter(evidence.values())) in prompt
 
 
+DATASET = "Questions and answers about how Roman aqueducts were built."
+OFF_TOPIC = json.dumps({"subject": "aqueducts in Costa Rica", "belongs": "no"})
+ON_TOPIC = json.dumps({"subject": "the Aqua Appia", "belongs": "yes"})
+
+
+@pytest.mark.parametrize(
+    "a, b, expected",
+    [
+        (ON_TOPIC, ON_TOPIC, None),
+        (ON_TOPIC, OFF_TOPIC, "b: off topic, about aqueducts in Costa Rica"),  # one is enough
+        ("lovely question", ON_TOPIC, None),  # a reply that says nothing settles nothing
+    ],
+)
+def test_judges_are_asked_whether_a_question_belongs(monkeypatch, a, b, expected):
+    panel = _panel(monkeypatch, a=Scripted(a), b=Scripted(b))
+
+    assert jury.SwapConsistencyPanel(panel).off_topic(DATASET, "How was it built?") == expected
+
+
+def test_an_outage_does_not_make_a_question_fit(monkeypatch):
+    panel = _panel(monkeypatch, a=Scripted(*[ConnectionError("refused")] * 3))
+
+    with pytest.raises(ModelUnavailableError):
+        panel.off_topic(DATASET, "How was it built?")
+
+
 SOURCE = """The city's aqueducts and their dates of completion were:
   * 144-140 BC Aqua Marcia
   * 38-52 AD Aqua Claudia
