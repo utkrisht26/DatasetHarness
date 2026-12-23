@@ -20,12 +20,14 @@ def test_old_import_paths_resolve_to_library():
     assert jury.DEFAULT_RUBRIC == lib.JUDGE_DEFAULT_RUBRIC
 
 
-def test_judge_prompt_wraps_material_in_tags_and_asks_for_reasoning_before_scores():
+def test_judge_prompt_wraps_material_in_tags_and_asks_for_findings_before_scores():
     prompt = lib.render_judge_prompt("in", "out", ("a", "b"), reference="ref", source="src")
     assert prompt.index("<input>\nin\n</input>") < prompt.index("<response>\nout\n</response>")
     assert "<reference>\nref\n</reference>" in prompt
     assert "<source>\nsrc\n</source>" in prompt and "<own_answer>" not in prompt
     assert '{"reasoning": "<one or two sentences>", "a": <0-5>, "b": <0-5>}' in prompt
+    checking = lib.render_judge_prompt("in", "out", ("a", "b"), check_statements=True)
+    assert '"verdict": "right"}], "a": <0-5>, "b": <0-5>}' in checking
     swapped = lib.render_judge_prompt("in", "out", ("a",), response_first=True)
     assert swapped.index("<response>") < swapped.index("<input>")
 

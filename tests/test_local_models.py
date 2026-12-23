@@ -307,8 +307,11 @@ def _ask(panel, dimensions=("helpfulness", "truthfulness"), **evidence):
     )
 
 
-def _grades(reasoning="fine", **scores) -> str:
-    return json.dumps({"reasoning": reasoning, **scores})
+def _grades(*wrong: str, **scores) -> str:
+    """A judge's reply that marks one statement right and those in ``wrong`` wrong."""
+    checks = [{"claim": "It sorts.", "fact": "It does.", "verdict": "right"}]
+    checks += [{"claim": claim, "fact": "It returns None.", "verdict": "wrong"} for claim in wrong]
+    return json.dumps({"checks": checks, **scores})
 
 
 def _prompts(judge) -> list[str]:
@@ -316,16 +319,38 @@ def _prompts(judge) -> list[str]:
 
 
 def test_a_well_written_wrong_answer_is_rejected(monkeypatch):
+    """Even by a judge that marks a statement wrong and then scores as if it had not."""
     panel = _panel(
         monkeypatch,
         a=Scripted("It returns None.", _grades(helpfulness=5, truthfulness=5)),
-        b=Scripted("None.", _grades("sort() returns None", helpfulness=5, truthfulness=2)),
+        b=Scripted("None.", _grades("Returns a new list", helpfulness=5, truthfulness=4)),
     )
 
     result = _ask(panel)
 
     assert result.overall > 3.5
-    assert result.objections == ("b scored truthfulness 2: sort() returns None",)
+    assert result.objections == ('b: "Returns a new list" is wrong: It returns None.',)
+
+
+def test_a_low_accuracy_score_is_enough_to_reject(monkeypatch):
+    judge = Scripted("None.", _grades(helpfulness=5, truthfulness=3))
+
+    result = _ask(_panel(monkeypatch, a=judge))
+
+    assert result.objections == ("a scored truthfulness 3: no reason given",)
+
+
+def test_the_judge_checks_statements_only_where_accuracy_is_graded(monkeypatch):
+    """A story may state what is not true."""
+    judge = Scripted("None.", _grades(truthfulness=5), _grades("Dragons fly", vividness=5))
+    panel = _panel(monkeypatch, a=judge)
+
+    _ask(panel, dimensions=("truthfulness",))
+    story = _ask(panel, dimensions=("vividness",))
+
+    _own, factual, vivid = _prompts(judge)
+    assert "statement by statement" in factual and "statement by statement" not in vivid
+    assert story.objections == ()
 
 
 def test_a_judge_answers_before_it_sees_the_response(monkeypatch):

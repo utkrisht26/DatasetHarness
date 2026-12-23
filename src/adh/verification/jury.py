@@ -43,6 +43,7 @@ from adh.llm import (
 from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
     JUDGE_OWN_ANSWER,
+    MAX_CHECKS,
     render_caption_check,
     render_judge_prompt,
     render_judge_system,
@@ -55,9 +56,10 @@ DEFAULT_DIMENSIONS = ("helpfulness", "correctness", "clarity")
 DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
-_MAX_TOKENS = 400
-# A judge scoring one of these dimensions below the floor doubts something the record states,
-# and one such judge is enough. The average would hide it: 2, 5, 5, 5 makes 4.25.
+_MAX_TOKENS = 700
+# A judge that scores one of these dimensions below the floor, or calls a statement wrong,
+# doubts something the record states, and one such judge is enough. The average would hide
+# it: 2, 5, 5, 5 makes 4.25.
 ACCURACY_DIMENSIONS = frozenset({"accuracy", "correctness", "factuality", "truthfulness"})
 ACCURACY_FLOOR = 4.0
 _OWN_ANSWER_TOKENS = 250
@@ -178,7 +180,8 @@ class LlmJuryPanel:
         # A caption is checked against its picture and a grounded answer against its source.
         # With neither, each judge first answers the question without seeing the response.
         unaided = media_path is None and not reference and not source
-        ask_first = unaided and not ACCURACY_DIMENSIONS.isdisjoint(dimensions)
+        accuracy = not ACCURACY_DIMENSIONS.isdisjoint(dimensions)
+        ask_first = unaided and accuracy
         if media_path is not None:
             messages = _caption_messages(output, dimensions, media_path)
 
@@ -193,11 +196,12 @@ class LlmJuryPanel:
                 source=source,
                 own_answer=self._own_answer(model_id, model, input) if ask_first else None,
                 response_first=response_first,
+                check_statements=accuracy,
             )
             return _with_rules(rubric, prompt)
 
         # What the judge writes before it scores, in the words of its prompt.
-        note = "reasoning" if media_path is None else "errors"
+        note = "errors" if media_path is not None else "checks" if accuracy else "reasoning"
         per_dim: dict[str, list[float]] = {d: [] for d in dimensions}
         used: list[str] = []
         objections: list[str] = []
@@ -235,11 +239,12 @@ class LlmJuryPanel:
             used.append(model_id)
             for d in dimensions:
                 per_dim[d].append(scores[d])
+            wrong = _wrong_statements(payload) if accuracy else []
+            objections.extend(f"{model_id}: {statement}" for statement in wrong)
             objections.extend(
-                f"{model_id} scored {d} {scores[d]:g}: "
-                f"{str(payload.get(note, '')).strip()[:200] or 'no reason given'}"
+                f"{model_id} scored {d} {scores[d]:g}: {_reason(payload, note)}"
                 for d in dimensions
-                if d in ACCURACY_DIMENSIONS and scores[d] < ACCURACY_FLOOR
+                if d in ACCURACY_DIMENSIONS and scores[d] < ACCURACY_FLOOR and not wrong
             )
         if not used:
             if failure is not None:  # nothing was judged, so nothing is rejected
@@ -299,12 +304,44 @@ def _caption_messages(caption: str, dimensions: tuple[str, ...], media_path: str
     return [HumanMessage(content=[*view.parts, {"type": "text", "text": prompt}])]
 
 
+_CHECKS_SCHEMA = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": MAX_CHECKS,
+    "items": {
+        "type": "object",
+        "properties": {
+            "claim": {"type": "string", "maxLength": 120},
+            "fact": {"type": "string", "maxLength": 160},
+            "verdict": {"type": "string", "enum": ["right", "wrong"]},
+        },
+        "required": ["claim", "fact", "verdict"],
+        "additionalProperties": False,
+    },
+}
+
+
+def _wrong_statements(payload: dict) -> list[str]:
+    """What the judge marked wrong, as ``"claim" is wrong: fact``."""
+    checks = payload.get("checks")
+    return [
+        f'"{check.get("claim", "")}" is wrong: {check.get("fact", "")}'
+        for check in (checks if isinstance(checks, list) else [])
+        if isinstance(check, dict) and str(check.get("verdict")).strip().lower() == "wrong"
+    ]
+
+
+def _reason(payload: dict, note: str) -> str:
+    said = payload.get(note)
+    return (said.strip()[:200] if isinstance(said, str) else "") or "no reason given"
+
+
 def _verdict_schema(note: str, dimensions: tuple[str, ...]) -> dict:
     """Reply schema: the judge names problems first, then scores with them in view."""
     return {
         "type": "object",
         "properties": {
-            note: {"type": "string"},
+            note: _CHECKS_SCHEMA if note == "checks" else {"type": "string"},
             **{d: {"type": "integer", "enum": [0, 1, 2, 3, 4, 5]} for d in dimensions},
         },
         "required": [note, *dimensions],

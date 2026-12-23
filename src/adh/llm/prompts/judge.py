@@ -76,19 +76,30 @@ JUDGE_OWN_ANSWER_BLOCK = (
     "is not an error by itself."
 )
 
-# Reasoning, not a list of errors: qwen3-vl:4b filled such a list with "none" and passed four
-# of five false answers, and rejected them when it had to compare in a sentence first.
-_GRADE = (
-    "First write one or two sentences of `reasoning`: compare each statement of the RESPONSE "
-    "with the other material above and with what you know, and say which are false, if any. "
-    'Then score. Return ONLY a JSON object: {{"reasoning": "<one or two sentences>", {keys}}}.'
+# How a judge replies, when accuracy is graded. Asked for an overall view, small judges
+# forgive: gemma3:4b called "a list is searched in O(log n)" a simplification although its own
+# answer said O(n). Made to write down what is true next to each statement, the same model
+# marks it wrong. MAX_CHECKS keeps the reply short; a few statements carry an answer.
+MAX_CHECKS = 4
+JUDGE_CHECK_STATEMENTS = (
+    "Check the RESPONSE statement by statement. For each statement that could be false (at most "
+    f"{MAX_CHECKS}), write in `checks`: the `claim` in a few words, the `fact`: what is actually "
+    'true about it, and `verdict`: "right" or "wrong". Then score. Return ONLY a JSON object: '
+    '{{"checks": [{{"claim": "...", "fact": "...", "verdict": "right"}}], {keys}}}.'
+)
+
+# The reply when it is not, as for stories, whose statements need not be true.
+JUDGE_REASON = (
+    "First give your `reasoning` in one or two sentences. Then score. Return ONLY a JSON object: "
+    '{{"reasoning": "<one or two sentences>", {keys}}}.'
 )
 
 # Human message, input first. Placeholders: {input}, {output}, {evidence} (the reference,
-# source and own-answer blocks that apply), {keys} ('"dim": <0-5>' pairs, comma-joined).
+# source and own-answer blocks that apply), {reply} (one of the two above, its {keys} filled
+# with '"dim": <0-5>' pairs).
 JUDGE_USER = (
     "<input>\n{input}\n</input>\n\n<response>\n{output}\n</response>{evidence}\n\n"
-    "Grade the RESPONSE. " + _GRADE
+    "Grade the RESPONSE. {reply}"
 )
 
 # Same content with the response presented before the input — the second pass of
@@ -96,7 +107,7 @@ JUDGE_USER = (
 # the meaning of each block stays the same.
 JUDGE_USER_RESPONSE_FIRST = (
     "<response>\n{output}\n</response>\n\n<input>\n{input}\n</input>{evidence}\n\n"
-    "The RESPONSE above was written for the INPUT below it. Grade the RESPONSE. " + _GRADE
+    "The RESPONSE above was written for the INPUT below it. Grade the RESPONSE. {reply}"
 )
 
 
@@ -117,6 +128,7 @@ def render_judge_prompt(
     response_first: bool = False,
     source: str | None = None,
     own_answer: str | None = None,
+    check_statements: bool = False,
 ) -> str:
     keys = ", ".join(f'"{d}": <0-5>' for d in dimensions)
     evidence = "".join(
@@ -129,7 +141,8 @@ def render_judge_prompt(
         if text
     )
     template = JUDGE_USER_RESPONSE_FIRST if response_first else JUDGE_USER
-    return template.format(input=input, output=output, evidence=evidence, keys=keys)
+    reply = (JUDGE_CHECK_STATEMENTS if check_statements else JUDGE_REASON).format(keys=keys)
+    return template.format(input=input, output=output, evidence=evidence, reply=reply)
 
 
 _DIMENSION_LINE = re.compile(r"^\s*[-*]\s+\*\*([A-Za-z_][A-Za-z0-9_]*)\*\*", re.MULTILINE)
