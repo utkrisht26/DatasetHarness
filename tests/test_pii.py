@@ -216,7 +216,7 @@ def test_contract_default_degrades_loudly_without_presidio(monkeypatch, caplog):
     assert len(records) == 1 and dead == []
     assert pii == {"pii_dropped": 0, "pii_redacted": 0}
     assert any("pii" in r.message.lower() for r in caplog.records)
-    assert any("pii" in n.lower() for n in notes)  # surfaced into run notes/summary
+    assert any("pii policy 'redact'" in n for n in notes)  # surfaced into run notes/summary
 
 
 def test_round_tripped_spec_keeps_default_implicit(monkeypatch):

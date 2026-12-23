@@ -135,7 +135,7 @@ def resolve_redactor(
                 "(pip install 'adh[pii]'); refusing to ship PII unenforced (fail-closed)"
             ) from exc
         message = (
-            f"pii policy '{policy}' (contract default) NOT enforced: the presidio "
+            "pii policy 'redact' (contract default) NOT enforced: the presidio "
             "extra is not installed (adh[pii]); proceeding without PII screening"
         )
         logger.warning(message)
