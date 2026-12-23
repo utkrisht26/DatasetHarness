@@ -185,7 +185,5 @@ def _fmt(filename: str) -> str:
 
 
 def _size_bucket(n: int) -> str:
-    for bound, label in ((1_000, "n<1K"), (10_000, "1K<n<10K"), (100_000, "10K<n<100K")):
-        if n < bound:
-            return label
-    return "100K<n<1M"
+    buckets = {1_000: "n<1K", 10_000: "1K<n<10K", 100_000: "10K<n<100K", 1_000_000: "100K<n<1M"}
+    return next((label for bound, label in buckets.items() if n < bound), "1M<n<10M")
