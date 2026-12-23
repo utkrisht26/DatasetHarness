@@ -18,11 +18,12 @@ Niche, site-specific behaviours live here as **opt-in** strategies a caller comp
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Callable
 from urllib.parse import urlparse
 
-from adh.junk import is_junk_url
+from adh.junk import is_junk_url, matches_domain
 
 from .contracts import CrawlRequest
 from .relevance import KeepAllJudge, RelevanceJudge
@@ -71,15 +72,20 @@ def domain_filter(url: str, seed: CrawlRequest) -> bool:
     host = (parsed.hostname or "").lower()
     if not host:
         return False
-    excl = seed.exclude_domains or ()
-    if any(host == d.lower() or host.endswith("." + d.lower()) for d in excl):
+    if matches_domain(host, seed.exclude_domains or ()):
         return False
-    incl = seed.include_domains or ()
-    if incl and not any(host == d.lower() or host.endswith("." + d.lower()) for d in incl):
+    if seed.include_domains and not matches_domain(host, seed.include_domains):
         return False
-    if is_junk_url(url, keywords=seed.keywords):
-        return False
-    return True
+    return not is_junk_url(url, keywords=seed.keywords)
+
+
+def in_other_locale(url: str, allowed: Sequence[str]) -> bool:
+    """Whether the path starts with a locale code (``/fr/``, ``/zh-hans/``) not in ``allowed``.
+
+    Never true without ``allowed``, or for a path that names no locale.
+    """
+    lead = next((s.lower() for s in urlparse(url).path.split("/") if s), "")
+    return bool(allowed and _LOCALE_RE.match(lead)) and lead not in map(str.lower, allowed)
 
 
 def make_locale_filter() -> LinkFilter:
@@ -90,28 +96,13 @@ def make_locale_filter() -> LinkFilter:
     Composed with :func:`domain_filter` by the adapter when the seed declares languages.
     """
 
-    def _filter(url: str, seed: CrawlRequest) -> bool:
-        locales = seed.allowed_locales or ()
-        if not locales:
-            return True
-        segments = [s for s in urlparse(url).path.split("/") if s]
-        if not segments:
-            return True
-        lead = segments[0].lower()
-        if not _LOCALE_RE.match(lead):
-            return True  # not a locale-structured path; don't second-guess it
-        return any(lead == loc.lower() for loc in locales)
-
-    return _filter
+    return lambda url, seed: not in_other_locale(url, seed.allowed_locales or ())
 
 
 def compose_filters(*filters: LinkFilter) -> LinkFilter:
     """AND several link filters into one."""
 
-    def _filter(url: str, seed: CrawlRequest) -> bool:
-        return all(f(url, seed) for f in filters)
-
-    return _filter
+    return lambda url, seed: all(f(url, seed) for f in filters)
 
 
 # --------------------------------------------------------------------- the policy

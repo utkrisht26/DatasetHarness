@@ -37,7 +37,7 @@ from adh.contract import (
     resolved_media_types,
 )
 from adh.contract.licenses import normalize_license
-from adh.junk import is_junk_source
+from adh.junk import is_junk_source, matches_domain
 from adh.llm import (
     AspectDraft,
     CandidateAssessment,
@@ -779,10 +779,10 @@ def freshness_ok(published: str | None, spec: JobSpec) -> bool:
 def domain_allowed(url: str, spec: JobSpec) -> bool:
     host = (urlparse(url).hostname or "").lower()
     c = spec.discovery.constraints
-    if any(host == d.lower() or host.endswith("." + d.lower()) for d in c.exclude_domains):
+    if matches_domain(host, c.exclude_domains):
         return False
     if c.include_domains:
-        return any(host == d.lower() or host.endswith("." + d.lower()) for d in c.include_domains)
+        return matches_domain(host, c.include_domains)
     return True
 
 

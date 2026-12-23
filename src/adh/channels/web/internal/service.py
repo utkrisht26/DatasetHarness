@@ -33,9 +33,10 @@ import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass, replace
-from typing import Awaitable, Callable, Optional, Protocol
+from typing import Awaitable, Callable, Protocol
 from urllib.parse import urlparse
 
+from adh.junk import matches_domain
 from adh.net import PageSkipped, PoliteFetcher, left_to_proxy, proxy_for
 from adh.net import is_blocked_ip as _is_blocked_ip
 
@@ -66,9 +67,11 @@ async def _default_host_resolver(host: str) -> list[str]:
 HostResolver = Callable[[str], Awaitable[list[str]]]
 
 
-def _echo(request: CrawlRequest) -> dict:
-    """Response kwargs mirrored from the request so the router can route results."""
-    return {"aspect_id": request.aspect_id, "depth": request.depth}
+def _respond(request: CrawlRequest, **fields) -> CrawlResponse:
+    """A response that repeats what the router needs to route it back."""
+    return CrawlResponse(
+        url=request.url, aspect_id=request.aspect_id, depth=request.depth, **fields
+    )
 
 
 def _extract_links(result: object) -> tuple[Outlink, ...]:
@@ -228,13 +231,12 @@ class CrawlService:
         self._loop = asyncio.new_event_loop()
         self._lock = asyncio.Lock()
         self._semaphore = asyncio.Semaphore(self.config.max_concurrent_pages)
-        self._crawler: Optional[_Crawler] = None
-        self._http_crawler: Optional[_Crawler] = None
+        self._crawler: _Crawler | None = None
+        self._http_crawler: _Crawler | None = None
         # Set while the browser is missing; ``None`` once a browser launch works.
         self._browser_missing_since: float | None = None
         self._browser_retry_at = 0.0
         self._pages_scraped = 0
-        self._is_closing = False
         self._closed = False
 
         self._thread = threading.Thread(
@@ -248,15 +250,32 @@ class CrawlService:
         self._loop.run_forever()
 
     # ------------------------------------------------------------------ crawler lifecycle
+    async def _start(self, factory: CrawlerFactory) -> _Crawler:
+        crawler = factory()
+        await asyncio.wait_for(crawler.start(), timeout=self.config.browser_init_timeout)
+        return crawler
+
+    @staticmethod
+    async def _stop(crawler: _Crawler | None) -> None:
+        if crawler is not None:
+            try:
+                await crawler.close()
+            except Exception as exc:  # noqa: BLE001 - best-effort cleanup
+                logger.warning("Error closing crawler: %s", exc)
+
     async def _ensure_crawler(self) -> _Crawler:
         async with self._lock:
-            if self._crawler is not None:
-                return self._crawler
-            logger.info("Initializing crawler singleton...")
-            crawler = self._crawler_factory()
-            await asyncio.wait_for(crawler.start(), timeout=self.config.browser_init_timeout)
-            self._crawler = crawler
-            return crawler
+            if self._crawler is None:
+                logger.info("Initializing crawler singleton...")
+                self._crawler = await self._start(self._crawler_factory)
+            return self._crawler
+
+    async def _ensure_http_crawler(self) -> _Crawler:
+        async with self._lock:
+            if self._http_crawler is None:
+                logger.info("Initializing plain-HTTP crawler...")
+                self._http_crawler = await self._start(self._http_crawler_factory)
+            return self._http_crawler
 
     async def _recover(self) -> None:
         """Tear down a (presumed dead) browser so the next request re-inits it.
@@ -265,21 +284,7 @@ class CrawlService:
         """
         async with self._lock:
             old, self._crawler = self._crawler, None
-        if old is not None:
-            try:
-                await old.close()
-            except Exception as exc:  # noqa: BLE001 - best-effort cleanup
-                logger.warning("Error closing crawler during recovery: %s", exc)
-
-    async def _ensure_http_crawler(self) -> _Crawler:
-        async with self._lock:
-            if self._http_crawler is not None:
-                return self._http_crawler
-            logger.info("Initializing plain-HTTP crawler...")
-            crawler = self._http_crawler_factory()
-            await asyncio.wait_for(crawler.start(), timeout=self.config.browser_init_timeout)
-            self._http_crawler = crawler
-            return crawler
+        await self._stop(old)
 
     @property
     def fallback_reason(self) -> str | None:
@@ -325,11 +330,9 @@ class CrawlService:
         if not host:
             return "blocked: URL has no host"
 
-        excl = request.exclude_domains or ()
-        if any(host == d.lower() or host.endswith("." + d.lower()) for d in excl):
+        if matches_domain(host, request.exclude_domains or ()):
             return f"blocked by exclude_domains: {host}"
-        incl = request.include_domains or ()
-        if incl and not any(host == d.lower() or host.endswith("." + d.lower()) for d in incl):
+        if request.include_domains and not matches_domain(host, request.include_domains):
             return f"not in include_domains: {host}"
 
         if self.config.block_private_addresses and self._is_private_host(host):
@@ -398,21 +401,17 @@ class CrawlService:
         it from another thread. The shared browser, semaphore, guards, timeout and
         recovery all live here so both entry points share one hardened path.
         """
-        if self._is_closing:
-            return CrawlResponse(url=request.url, error="service is closing", **_echo(request))
+        if self._closed:
+            return _respond(request, error="service is closing")
         reason = self._reject_reason(request)
         if reason is not None:
-            return CrawlResponse(url=request.url, error=reason, **_echo(request))
+            return _respond(request, error=reason)
         if self.config.block_private_addresses:
             reason = await self._check_resolved_host(request.url)
             if reason is not None:
-                return CrawlResponse(url=request.url, error=reason, **_echo(request))
+                return _respond(request, error=reason)
         if self._pages_scraped >= self.config.max_pages_scraped:
-            return CrawlResponse(
-                url=request.url,
-                error="service max_pages_scraped reached",
-                **_echo(request),
-            )
+            return _respond(request, error="service max_pages_scraped reached")
 
         async with self._semaphore:
             try:
@@ -420,18 +419,14 @@ class CrawlService:
             except asyncio.TimeoutError:
                 # Per-request timeout: do NOT tear down the shared browser.
                 logger.warning("Crawl timed out for %s", request.url)
-                return CrawlResponse(url=request.url, error="Page load timed out", **_echo(request))
+                return _respond(request, error="Page load timed out")
             except PageSkipped as exc:  # robots.txt, asked before the browser dials
-                return CrawlResponse(url=request.url, error=str(exc), **_echo(request))
+                return _respond(request, error=str(exc))
             except Exception as exc:  # noqa: BLE001 - the browser was already recycled
                 logger.warning("Crawl failed for %s: %s", request.url, exc)
-                return CrawlResponse(
-                    url=request.url, error=summarize_error(str(exc)), **_echo(request)
-                )
+                return _respond(request, error=summarize_error(str(exc)))
             if loaded is None:
-                return CrawlResponse(
-                    url=request.url, error=browser_missing_message(), **_echo(request)
-                )
+                return _respond(request, error=browser_missing_message())
             result, via = loaded
 
             error = _result_error(result)
@@ -439,12 +434,11 @@ class CrawlService:
                 # Crawl4AI reports page-level failures (HTTP errors, robots.txt,
                 # navigation errors) on the result instead of raising.
                 logger.info("Crawl of %s returned an error: %s", request.url, error)
-                return CrawlResponse(
-                    url=request.url,
+                return _respond(
+                    request,
                     error=summarize_error(error),
                     status=getattr(result, "status_code", None),
                     fetched_via=via,
-                    **_echo(request),
                 )
 
             self._pages_scraped += 1
@@ -455,24 +449,19 @@ class CrawlService:
                 if reason is None and self.config.block_private_addresses:
                     reason = await self._check_resolved_host(landed)
                 if reason is not None:
-                    return CrawlResponse(
-                        url=request.url, error=f"redirected: {reason}", **_echo(request)
-                    )
+                    return _respond(request, error=f"redirected: {reason}")
             markdown = getattr(getattr(result, "markdown", None), "fit_markdown", "") or ""
-            return CrawlResponse(
-                url=request.url,
+            return _respond(
+                request,
                 markdown=markdown,
                 # crawl4ai keeps the requested URL on ``result.url`` and the resolved,
                 # post-redirect URL on ``result.redirected_url``. Provenance must record
                 # where the content actually came from (the immutable version URL), so
                 # prefer the redirected one.
-                final_url=getattr(result, "redirected_url", None)
-                or getattr(result, "url", None)
-                or request.url,
+                final_url=landed or getattr(result, "url", None) or request.url,
                 status=getattr(result, "status_code", None),
                 links=_extract_links(result),
                 fetched_via=via,
-                **_echo(request),
             )
 
     async def _load(self, request: CrawlRequest) -> tuple[object, str] | None:
@@ -519,9 +508,8 @@ class CrawlService:
         return result
 
     async def _run_with(self, crawler: _Crawler, request: CrawlRequest) -> object:
-        run_cfg = self._run_config_factory(request)
         return await asyncio.wait_for(
-            crawler.arun(url=request.url, config=run_cfg),
+            crawler.arun(url=request.url, config=self._run_config_factory(request)),
             timeout=self.config.request_timeout,
         )
 
@@ -537,26 +525,20 @@ class CrawlService:
     def crawl(self, request: CrawlRequest) -> CrawlResponse:
         """Synchronous entry point. Never blocks the caller indefinitely."""
         if self._closed:
-            return CrawlResponse(url=request.url, error="service is closed", **_echo(request))
+            return _respond(request, error="service is closed")
         # Bridge budget covers worst case: init + request, plus headroom.
         budget = self.config.browser_init_timeout + self.config.request_timeout + 5.0
         try:
             future = self.run_coroutine(self.acrawl(request))
         except RuntimeError as exc:  # loop not running (closing/closed)
-            return CrawlResponse(
-                url=request.url, error=f"service unavailable: {exc}", **_echo(request)
-            )
+            return _respond(request, error=f"service unavailable: {exc}")
         try:
             return future.result(timeout=budget)
         except FutureTimeoutError:
             future.cancel()
-            return CrawlResponse(
-                url=request.url,
-                error="request timed out at the bridge",
-                **_echo(request),
-            )
+            return _respond(request, error="request timed out at the bridge")
         except Exception as exc:  # noqa: BLE001 - surface as an error response
-            return CrawlResponse(url=request.url, error=f"bridge error: {exc}", **_echo(request))
+            return _respond(request, error=f"bridge error: {exc}")
 
     # ------------------------------------------------------------------ shutdown
     def close(self) -> None:
@@ -564,25 +546,14 @@ class CrawlService:
         if self._closed:
             return
         self._closed = True
-        self._is_closing = True
 
         async def _shutdown() -> None:
-            if self._crawler is not None:
-                try:
-                    await self._crawler.close()
-                except Exception as exc:  # noqa: BLE001 - best-effort
-                    logger.warning("Error closing crawler on shutdown: %s", exc)
-                self._crawler = None
-            if self._http_crawler is not None:
-                try:
-                    await self._http_crawler.close()
-                except Exception as exc:  # noqa: BLE001 - best-effort
-                    logger.warning("Error closing HTTP crawler on shutdown: %s", exc)
-                self._http_crawler = None
+            await self._stop(self._crawler)
+            await self._stop(self._http_crawler)
+            self._crawler = self._http_crawler = None
 
         try:
-            fut = asyncio.run_coroutine_threadsafe(_shutdown(), self._loop)
-            fut.result(timeout=self.config.browser_init_timeout)
+            self.run_coroutine(_shutdown()).result(timeout=self.config.browser_init_timeout)
         except (RuntimeError, FutureTimeoutError) as exc:
             logger.warning("Crawler shutdown incomplete: %s", exc)
         finally:

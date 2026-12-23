@@ -18,6 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+from adh.junk import matches_domain
+
 from .provider import SearchHit, SearchProvider
 
 if TYPE_CHECKING:
@@ -37,10 +39,7 @@ _SITE_LICENSES = {
 def site_license(url: str) -> str | None:
     """The licence a site publishes everything under, for the few that are certain."""
     host = (urlsplit(url).hostname or "").lower()
-    return next(
-        (lic for site, lic in _SITE_LICENSES.items() if host == site or host.endswith("." + site)),
-        None,
-    )
+    return next((lic for site, lic in _SITE_LICENSES.items() if matches_domain(host, [site])), None)
 
 
 def url_key(url: str) -> str:

@@ -29,18 +29,14 @@ from typing import Any
 from adh.llm.prompts import RELEVANCE_JUDGE
 from adh.llm.usage import UsageTracker
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+from .scoring import TOKEN_RE, stem
+
 _CHUNK_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _FLOAT_RE = re.compile(r"\d*\.?\d+")
 
 
-def _stem(token: str) -> str:
-    """Crude singularizer so ``views``/``view`` and ``mixins``/``mixin`` match."""
-    return token[:-1] if len(token) > 3 and token.endswith("s") else token
-
-
 def _terms(text: str) -> list[str]:
-    return [_stem(t) for t in _TOKEN_RE.findall(text.lower()) if len(t) >= 2]
+    return [stem(t) for t in TOKEN_RE.findall(text.lower()) if len(t) >= 2]
 
 
 def _chunks(content: str) -> list[list[str]]:
@@ -50,6 +46,8 @@ def _chunks(content: str) -> list[list[str]]:
 
 class RelevanceJudge(abc.ABC):
     """Scores a fetched page's topical relevance to ``query`` in ``[0.0, 1.0]``."""
+
+    name = "keep_all"  # how a crawl's event log names the judge
 
     @abc.abstractmethod
     def score(self, query: str, content: str) -> float:
@@ -79,6 +77,8 @@ class Bm25RelevanceJudge(RelevanceJudge):
 
     Empty query == 1.0 (no gating); no page content == 0.0.
     """
+
+    name = "bm25"
 
     def score(self, query: str, content: str) -> float:
         q = list(dict.fromkeys(_terms(query)))  # distinct query terms, stemmed
@@ -115,6 +115,8 @@ class LlmRelevanceJudge(RelevanceJudge):
     call's token usage is recorded into ``usage`` (share one tracker across judges to
     get a run total; read ``usage.total`` for cost reporting / ``max_llm_tokens``).
     """
+
+    name = "llm"
 
     model: Any
     max_chars: int = 4000

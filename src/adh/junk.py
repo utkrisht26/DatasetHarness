@@ -24,6 +24,7 @@ it too, and a channel must not depend on the discovery package.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
@@ -64,9 +65,9 @@ class _Category:
     crawl_block_path: re.Pattern[str] | None = None
 
     def owns_host(self, host: str, path: str) -> bool:
-        if _matches_domain(host, self.domains) or host.startswith(self.host_prefixes):
+        if matches_domain(host, self.domains) or host.startswith(self.host_prefixes):
             return True
-        return any(_matches_domain(host, {h}) and path.startswith(p) for h, p in self.host_paths)
+        return any(matches_domain(host, {h}) and path.startswith(p) for h, p in self.host_paths)
 
     def text_signals(self, path: str, text: str) -> tuple[int, int]:
         strong = sum(bool(p.search(text)) for p in self.strong)
@@ -355,8 +356,9 @@ def _goal_text(spec: JobSpec | None, aspect: Aspect | None) -> str:
     return _normalize(" ".join(parts))
 
 
-def _matches_domain(host: str, domains: frozenset[str] | set[str]) -> bool:
-    return any(host == d or host.endswith("." + d) for d in domains)
+def matches_domain(host: str, domains: Iterable[str]) -> bool:
+    """Whether ``host`` (lower case) is one of ``domains`` or a subdomain of one."""
+    return any(host == d or host.endswith("." + d) for d in map(str.lower, domains))
 
 
 def is_junk_url(url: str, *, keywords: tuple[str, ...] = ()) -> bool:
