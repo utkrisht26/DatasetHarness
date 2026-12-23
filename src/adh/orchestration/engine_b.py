@@ -936,7 +936,6 @@ def _quality_summary(q: DatasetQualityReport) -> dict:
         "contamination_residual_count": q.contamination_residual_count,
         "license_coverage": round(q.license_coverage, 4),
         "schema_validation_pass_rate": round(q.schema_validation_pass_rate, 4),
-        "pii_residual_count": q.pii_residual_count,
         "n_media_assets": q.n_media_assets,
         "total_media_seconds": round(q.total_media_seconds, 3),
         "warnings": list(q.warnings),

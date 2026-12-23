@@ -295,7 +295,6 @@ def _wire_offline_publish(monkeypatch, tmp_path):
         duplicate_rate=0.0,
         schema_validation_pass_rate=1.0,
         contamination_residual_count=0,
-        pii_residual_count=0,
         unknown_license_assets=1,
         n_media_assets=1,
         warnings=[],

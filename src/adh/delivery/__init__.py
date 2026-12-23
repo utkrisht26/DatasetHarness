@@ -2,7 +2,7 @@
 
 Also re-exports the Phase 4 publishing/eval surface: ``publish_dataset`` (§4.3, HF
 Hub upload with an injected HubClient port) and the §4.2 offline quality gate
-(``evaluate_dataset`` / ``assert_publishable`` / lift probes).
+(``evaluate_dataset`` / ``assert_publishable``).
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ from .evals import (
     DatasetQualityReport,
     LengthStats,
     NotPublishableError,
-    PIIRedactor,
     assert_publishable,
     evaluate_dataset,
 )
@@ -41,7 +40,6 @@ __all__ = [
     "LengthStats",
     "assert_publishable",
     "NotPublishableError",
-    "PIIRedactor",
     # 4.3 publishing
     "publish_dataset",
     "PublishResult",

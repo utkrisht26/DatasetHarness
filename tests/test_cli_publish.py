@@ -282,7 +282,6 @@ def test_quality_report_markdown_renders_split_balance(tmp_path):
         unknown_license_records=0,
         schema_validation_pass_rate=1.0,
         schema_failures=(),
-        pii_residual_count=0,
         warnings=(),
     )
     md = report.to_markdown()

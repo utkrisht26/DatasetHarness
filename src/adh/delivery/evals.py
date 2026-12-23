@@ -3,9 +3,8 @@
 Builds an offline report card for a written dataset directory (shards + manifest as
 produced by :func:`adh.delivery.write_dataset`): record counts and split balance,
 payload length distributions, duplicate rate, contamination residuals, license
-coverage, schema-validation pass rate, and PII residuals via an injected
-:class:`PIIRedactor` port. Everything is computed from the emitted records — no
-network, no model calls.
+coverage and schema-validation pass rate. Everything is computed from the emitted
+records — no network, no model calls. PII is handled earlier, at curation.
 
 :func:`assert_publishable` turns a report into a hard gate before
 :func:`adh.delivery.publish.publish_dataset`.
@@ -18,7 +17,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, runtime_checkable
+from typing import Any
 
 from adh.contract import Record
 from adh.curation.decontam import Decontaminator
@@ -28,20 +27,6 @@ logger = logging.getLogger(__name__)
 
 _UNKNOWN_LICENSES = {"", "unknown", "none", "null"}
 _MAX_FAILURE_SAMPLES = 5
-
-
-# --- ports --------------------------------------------------------------------
-
-
-@runtime_checkable
-class PIIRedactor(Protocol):
-    """Port for PII scanning/redaction (injected; the harness ships none by default).
-
-    ``redact`` returns the text with any PII removed/masked. A record counts as a
-    *PII residual* when redaction would change its payload at all.
-    """
-
-    def redact(self, text: str) -> str: ...
 
 
 # --- report model -------------------------------------------------------------
@@ -76,7 +61,6 @@ class DatasetQualityReport:
     unknown_license_records: int
     schema_validation_pass_rate: float
     schema_failures: tuple[str, ...]
-    pii_residual_count: int
     n_media_assets: int = 0
     total_media_seconds: float = 0.0
     #: assets whose provenance rows declare no usable license — the publish
@@ -112,7 +96,6 @@ class DatasetQualityReport:
             ("license_coverage", f"{self.license_coverage:.1%}"),
             ("unknown_license_records", str(self.unknown_license_records)),
             ("schema_validation_pass_rate", f"{self.schema_validation_pass_rate:.1%}"),
-            ("pii_residual_count", str(self.pii_residual_count)),
         ]
         if self.n_media_assets:
             rows += [
@@ -232,15 +215,13 @@ def evaluate_dataset(
     *,
     schema: dict | None = None,
     references: Sequence[str | Path] | None = None,
-    pii_redactor: PIIRedactor | None = None,
 ) -> DatasetQualityReport:
     """Compute the offline quality report for a written dataset directory.
 
     ``schema`` validates each row against a per-job JSON Schema when given, else
     against the base :class:`~adh.contract.Record` model. ``references`` adds an
     n-gram decontamination scan (via :class:`~adh.curation.decontam.Decontaminator`)
-    on top of the per-record ``contamination_flag``. ``pii_redactor``, when injected,
-    flags any record whose text it would change.
+    on top of the per-record ``contamination_flag``.
     """
     d = Path(dataset_dir)
     rows, warnings = _iter_shard_rows(d)
@@ -255,7 +236,6 @@ def evaluate_dataset(
     unknown_license = 0
     schema_failures: list[str] = []
     schema_checks = 0
-    pii_hits = 0
 
     validator = None
     if schema is not None:
@@ -296,10 +276,6 @@ def evaluate_dataset(
             if len(schema_failures) < _MAX_FAILURE_SAMPLES:
                 schema_failures.append(failure)
 
-        payload_text = f"{text_in} {text_out}"
-        if pii_redactor is not None and pii_redactor.redact(payload_text) != payload_text:
-            pii_hits += 1
-
     total = len(rows)
     counts_by_split: dict[str, int] = {}
     for split, _ in rows:
@@ -322,7 +298,6 @@ def evaluate_dataset(
             1.0 - (schema_failure_count / schema_checks) if schema_checks else 1.0
         ),
         schema_failures=tuple(schema_failures),
-        pii_residual_count=pii_hits,
         n_media_assets=n_assets,
         total_media_seconds=total_seconds,
         unknown_license_assets=unknown_license_assets,

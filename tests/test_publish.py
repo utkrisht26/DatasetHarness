@@ -154,16 +154,6 @@ class FakeHubClient:
         return f"https://huggingface.co/{repo_type}s/{repo_id}/blob/main/{path_in_repo}"
 
 
-@dataclass
-class FakeRedactor:
-    """Redacts a canned token; residual = record whose text would change."""
-
-    marker: str = "555-0100"
-
-    def redact(self, text: str) -> str:
-        return text.replace(self.marker, "[REDACTED]")
-
-
 # --- publish_dataset ----------------------------------------------------------
 
 
@@ -363,7 +353,6 @@ def test_evaluate_metrics_math_on_synthetic_dataset(tmp_path):
     assert report.unknown_license_records == 1
     assert report.license_coverage == pytest.approx(6 / 7)
     assert report.schema_validation_pass_rate == pytest.approx(1.0)
-    assert report.pii_residual_count == 0
     assert report.warnings == ()
 
     lens = sorted(len(r.input) for r in _records())
@@ -392,20 +381,6 @@ def test_evaluate_schema_pass_rate_with_explicit_schema(tmp_path):
     assert report.schema_validation_pass_rate == pytest.approx(0.75)
     assert len(report.schema_failures) == 1
     assert "output" in report.schema_failures[0]
-
-
-def test_evaluate_pii_residuals_via_injected_redactor(tmp_path):
-    d = tmp_path / "pii"
-    d.mkdir()
-    rows = [
-        {"record_id": "a", "input": "call 555-0100", "output": "ok"},
-        {"record_id": "b", "input": "clean", "output": "fine"},
-        {"record_id": "c", "output": "id 555-0100 please"},
-    ]
-    (d / "train.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-
-    assert evaluate_dataset(d, pii_redactor=FakeRedactor()).pii_residual_count == 2
-    assert evaluate_dataset(d).pii_residual_count == 0
 
 
 def test_evaluate_references_surface_contamination_residuals(tmp_path):

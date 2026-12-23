@@ -390,8 +390,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     print(f"  duplicate rate: {report.duplicate_rate:.1%}")
     print(
         f"  schema pass:  {report.schema_validation_pass_rate:.1%}  "
-        f"contamination residuals: {report.contamination_residual_count}  "
-        f"pii residuals: {report.pii_residual_count}"
+        f"contamination residuals: {report.contamination_residual_count}"
     )
     if getattr(report, "unknown_license_assets", 0):
         print(
