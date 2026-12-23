@@ -103,6 +103,15 @@ def test_budget_counts_previously_staged_jobs(tmp_path):
         store.stage("job2", _write_src(tmp_path, data, name="b.mp4"))
 
 
+def test_budget_ignores_what_a_killed_download_left(tmp_path):
+    store = _store(tmp_path, max_bytes=1536)
+    leftover = tmp_path / "media_staging" / "job1" / ".adh-incomingmp4"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(_blob(1024))
+
+    assert store.stage("job1", _blob(1024), ext="png").path.is_file()
+
+
 def test_sidecar_meta_written_and_read_back(tmp_path):
     data = _blob()
     store = _store(tmp_path)

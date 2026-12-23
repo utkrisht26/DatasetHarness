@@ -128,7 +128,9 @@ class MediaStagingStore:
         return sum(
             p.stat().st_size
             for p in self.root.rglob("*")
-            if p.is_file() and not p.name.endswith((".meta.json", _TMP_STEM))
+            if p.is_file()
+            and not p.name.endswith(".meta.json")
+            and not p.name.startswith(_TMP_STEM)  # left by a run that was killed
         )
 
     def _free_bytes(self) -> int:

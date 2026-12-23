@@ -8,6 +8,8 @@ runtime wiring will.
 from __future__ import annotations
 
 import logging
+import tempfile
+from pathlib import Path
 
 import pytest
 
@@ -225,3 +227,19 @@ def test_download_streams_bytes_and_cleans_up(tmp_path):
 
     assert b"".join(chunks).startswith(b"\x00\x00\x00\x18ftyp")
     assert not staged_file.exists()  # temp file removed after streaming
+
+
+def test_download_leaves_no_temp_folder(tmp_path, monkeypatch):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    class Writes(FakeYoutubeDL):
+        def extract_info(self, url: str, download: bool = False):
+            target = Path(self.options["outtmpl"]["default"]).with_name("vid1.mp4")
+            target.write_bytes(b"clip")
+            return dict(INFO, requested_downloads=[{"filepath": str(target)}])
+
+    [hit] = _provider().search("https://video.example/watch?v=vid1", limit=1)
+    provider = YtDlpMediaProvider(ydl_factory=Writes)
+
+    assert b"".join(provider.download(hit)) == b"clip"
+    assert list(tmp_path.iterdir()) == []
