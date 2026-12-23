@@ -205,6 +205,39 @@ def test_probe_webp_reads_vp8x_canvas(tmp_path):
     assert (result.width, result.height) == (150, 90)
 
 
+def _ebml(element: int, payload: bytes) -> bytes:
+    """One element, its size written in eight bytes."""
+    name = element.to_bytes((element.bit_length() + 7) // 8, "big")
+    return name + (len(payload) | 1 << 56).to_bytes(8, "big") + payload
+
+
+def _webm_bytes(*, duration_ms: float | None = 7018.0, width=720, height=556) -> bytes:
+    info = _ebml(0x2AD7B1, (1_000_000).to_bytes(3, "big"))
+    if duration_ms is not None:
+        info += _ebml(0x4489, struct.pack(">d", duration_ms))
+    sound = _ebml(0xAE, _ebml(0xE1, _ebml(0x9F, b"\x02")))
+    size = _ebml(0xB0, width.to_bytes(2, "big")) + _ebml(0xBA, height.to_bytes(2, "big"))
+    tracks = _ebml(0x1654AE6B, sound + _ebml(0xAE, _ebml(0xE0, size)))
+    segment = _ebml(0x1549A966, info) + tracks + _ebml(0x1F43B675, b"\x00" * 64)
+    return _ebml(0x1A45DFA3, b"") + _ebml(0x18538067, segment)
+
+
+def test_probe_webm_reads_duration_and_dimensions(tmp_path):
+    probed = probe_media(_clip_file(tmp_path, _webm_bytes(), "clip.webm"))
+
+    assert (probed.media_type, probed.container) == ("video", "webm")
+    assert probed.duration_s == pytest.approx(7.018)
+    assert (probed.width, probed.height) == (720, 556)
+
+
+@pytest.mark.parametrize(
+    "data", [_webm_bytes(duration_ms=None), _webm_bytes()[:20], b"\x1aE\xdf\xa3"]
+)
+def test_probe_webm_without_a_duration_raises(tmp_path, data):
+    with pytest.raises(MediaProbeError):
+        probe_media(_clip_file(tmp_path, data, "clip.webm"))
+
+
 def test_sniffed_magic_beats_the_file_extension(tmp_path):
     mislabeled_png = _clip_file(tmp_path, _png_bytes(), name="photo.mp4")
     mislabeled_mp4 = _clip_file(tmp_path, _mp4_bytes(duration_s=1.5), name="clip.png")

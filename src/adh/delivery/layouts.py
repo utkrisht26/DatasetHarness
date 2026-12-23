@@ -78,7 +78,11 @@ def _ext_of(media: MediaRef | None, default: str = "mp4") -> str:
 
 
 def _locate_staged(records: Sequence[Record], staged_root: Path) -> dict[str, Path]:
-    """Map sha256 -> staged clip path; fail closed listing every missing clip."""
+    """Map sha256 -> staged clip path; fail closed listing every missing clip.
+
+    Found by content hash alone: the file keeps the extension of the link it came from
+    (``.jpeg``, or ``.jpg`` on what turns out to be a PNG), the record its real format.
+    """
     staged_root = Path(staged_root)
     found: dict[str, Path] = {}
     missing: list[str] = []
@@ -86,7 +90,9 @@ def _locate_staged(records: Sequence[Record], staged_root: Path) -> dict[str, Pa
         media = record.media
         if media is None or media.sha256 in found:
             continue
-        matches = sorted(staged_root.rglob(f"{media.sha256}.{_ext_of(media)}"))
+        matches = sorted(
+            path for path in staged_root.rglob(f"{media.sha256}.*") if path.suffix != ".json"
+        )
         if matches:
             found[media.sha256] = matches[0]
         else:
@@ -122,9 +128,8 @@ def hf_layout(records: Sequence[Record], out_dir: Path, staged_root: Path) -> La
         media = record.media
         if media is None or media.sha256 in by_sha:
             continue  # content-addressed: identical assets copy once
-        src = staged[media.sha256]
-        dst = out_dir / "media" / src.name
-        _atomic_copy(src, dst)
+        dst = out_dir / "media" / f"{media.sha256}.{_ext_of(media)}"
+        _atomic_copy(staged[media.sha256], dst)
         written.append(dst)
         by_sha[media.sha256] = dst.relative_to(out_dir).as_posix()
     if written:

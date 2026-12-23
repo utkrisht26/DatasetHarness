@@ -5,6 +5,7 @@ MP4 family (some MOVs open with a ``wide``/``skip`` box rather than ``ftyp``).
 Each walk reads exactly what the quality gates need:
 
 * MP4/MOV  → ``mvhd`` timescale+duration (v0 u32 / v1 u64), ``tkhd`` dimensions
+* WebM/MKV → ``Info`` duration and timestamp scale, the video track's pixel size
 * JPEG     → marker walk to the first SOFn segment (skips entropy FF00 stuffing)
 * PNG      → leading IHDR width/height
 * GIF      → logical-screen descriptor + image-descriptor count (animated flag)
@@ -18,6 +19,7 @@ TODO(ffprobe): optional richer probing when an ffprobe binary is available.
 
 from __future__ import annotations
 
+import io
 import struct
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -26,6 +28,7 @@ from pathlib import Path
 _MP4_SUFFIXES = {".mp4", ".mov", ".m4v"}
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_EBML_MAGIC = b"\x1a\x45\xdf\xa3"
 
 
 class MediaProbeError(ValueError):
@@ -42,6 +45,7 @@ class MediaProbeResult:
     fps: float | None = None  # TODO: stts-derived frame rate
     media_type: str = "video"  # "video" | "jpeg" | "png" | "gif" | "webp"
     animated: bool = False  # GIF-only signal; never inferred for other types
+    container: str = "mp4"  # of a video: "mp4" | "webm"
 
 
 def _sniff(head: bytes) -> str | None:
@@ -56,6 +60,8 @@ def _sniff(head: bytes) -> str | None:
         return "webp"
     if head[4:8] == b"ftyp":
         return "video"
+    if head[:4] == _EBML_MAGIC:
+        return "webm"
     return None
 
 
@@ -152,6 +158,84 @@ def probe_mp4(path: str | Path) -> MediaProbeResult:
         width=width or None,
         height=height or None,
         media_type="video",
+    )
+
+
+# ------------------------------------------------------------------- webm/matroska
+_SEGMENT, _CLUSTER = 0x18538067, 0x1F43B675
+_INFO, _TIMESTAMP_SCALE, _DURATION = 0x1549A966, 0x2AD7B1, 0x4489
+_TRACKS, _TRACK, _VIDEO, _PIXEL_WIDTH, _PIXEL_HEIGHT = 0x1654AE6B, 0xAE, 0xE0, 0xB0, 0xBA
+_MAX_HEADER_BYTES = 1 << 20  # Info and Tracks take a few hundred bytes
+
+
+def _ebml_number(fh, *, keep_marker: bool) -> int | None:
+    """A variable-length id or size; ``None`` at the end of the data."""
+    first = fh.read(1)
+    if not first:
+        return None
+    length = 9 - first[0].bit_length()
+    if length > 8:
+        raise MediaProbeError("corrupt EBML number")
+    rest = fh.read(length - 1)
+    if len(rest) < length - 1:
+        return None
+    value = int.from_bytes(first + rest, "big")
+    return value if keep_marker else value & ((1 << 7 * length) - 1)
+
+
+def _ebml_elements(fh, end: int) -> Iterator[tuple[int, int]]:
+    """``(id, size)`` of each element before ``end``, with ``fh`` at its content."""
+    while fh.tell() < end:
+        element = _ebml_number(fh, keep_marker=True)
+        size = _ebml_number(fh, keep_marker=False)
+        if element is None or size is None:
+            return
+        start = fh.tell()
+        yield element, min(size, end - start)  # a live recording leaves the size open
+        fh.seek(start + size)
+
+
+def _ebml_children(fh, size: int) -> dict[int, list[bytes]]:
+    if size > _MAX_HEADER_BYTES:
+        raise MediaProbeError("oversized EBML header")
+    data = io.BytesIO(fh.read(size))
+    out: dict[int, list[bytes]] = {}
+    for element, length in _ebml_elements(data, size):
+        out.setdefault(element, []).append(data.read(length))
+    return out
+
+
+def _probe_webm(p: Path) -> MediaProbeResult:
+    """Duration and picture size, both written ahead of the video data."""
+    duration: float | None = None
+    width: int | None = None
+    height: int | None = None
+    with p.open("rb") as fh:
+        file_size = p.stat().st_size
+        for element, size in _ebml_elements(fh, file_size):
+            if element != _SEGMENT:
+                continue
+            for part, length in _ebml_elements(fh, fh.tell() + size):
+                if part == _INFO:
+                    info = _ebml_children(fh, length)
+                    raw = info.get(_DURATION, [b""])[0]
+                    if len(raw) in (4, 8):
+                        [ticks] = struct.unpack(">f" if len(raw) == 4 else ">d", raw)
+                        scale = info.get(_TIMESTAMP_SCALE, [b""])[0]
+                        duration = ticks * (int.from_bytes(scale, "big") or 1_000_000) / 1e9
+                elif part == _TRACKS:
+                    for track in _ebml_children(fh, length).get(_TRACK, []):
+                        for video in _ebml_children(io.BytesIO(track), len(track)).get(_VIDEO, []):
+                            size_of = _ebml_children(io.BytesIO(video), len(video))
+                            width = int.from_bytes(size_of.get(_PIXEL_WIDTH, [b""])[0], "big")
+                            height = int.from_bytes(size_of.get(_PIXEL_HEIGHT, [b""])[0], "big")
+                elif part == _CLUSTER:
+                    break
+            break
+    if duration is None:
+        raise MediaProbeError(f"{p.name}: no duration in the WebM header (a live recording?)")
+    return MediaProbeResult(
+        duration_s=duration, width=width or None, height=height or None, container="webm"
     )
 
 
@@ -356,6 +440,8 @@ def probe_media(path: str | Path) -> MediaProbeResult:
         return _probe_gif(p)
     if kind == "webp":
         return _probe_webp(p)
+    if kind == "webm":
+        return _probe_webm(p)
     if kind == "video" or p.suffix.lower() in _MP4_SUFFIXES:
         return probe_mp4(p)
     raise MediaProbeError(

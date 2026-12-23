@@ -26,7 +26,7 @@ _LIVE_PROVIDERS = {
     "PexelsMediaProvider": ".pexels",
     "OpenverseImageProvider": ".openverse",
     "OpenImagesProvider": ".openimages",
-    "CommonsImageProvider": ".commons",
+    "CommonsMediaProvider": ".commons",
     "DirectWebMediaProvider": ".direct_web",
     "YtDlpMediaProvider": ".ytdlp",
 }

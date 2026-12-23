@@ -1,0 +1,50 @@
+# Video + caption pairs with no API key: every model runs on this machine.
+#
+#   ollama pull qwen3-vl:4b-instruct && ollama pull gemma3:4b
+#   uv sync --extra media --extra agents --extra deliver
+#   uv run adh make examples/local_videos.yaml
+#
+# Clips come from Wikimedia Commons, which needs no key, as WebM of at most 1080p. The models
+# look at four frames spread over each clip, so captions describe what is seen and what changes
+# between those frames, not fast motion.
+
+name:              "local-videos"
+description:       "Short clips of moving water in nature: ocean waves, waterfalls, rivers and rain."
+motivation:        "Captions that describe what is in the clip, written and checked locally."
+intended_uses:     ["video-captioning supervised fine-tuning"]
+out_of_scope_uses: ["safety evaluation", "factual benchmark"]
+
+verifiability_tier: 3
+task_categories:   ["video-captioning"]
+languages:         ["en"]
+modality:          "video"
+target_size:       { records: 3 }        # start small; raise it and run again to continue
+record_schema_ref: "./schemas/video_caption_record.schema.json"
+
+discovery:
+  mode:           "auto"
+  approval_gate:  false
+  channels:       ["media"]
+  constraints:    { media_min_duration_s: 2, media_max_duration_s: 30 }
+
+# Most clips on Commons are CC BY-SA, which asks that what is built on them is shared alike.
+allowed_licenses:  ["CC-BY-SA-4.0", "CC-BY-SA-3.0", "CC-BY-4.0", "CC-BY-3.0", "CC0-1.0", "public-domain"]
+output_license:    "CC-BY-SA-4.0"
+
+generator_models:  ["ollama:qwen3-vl:4b-instruct"]
+judge_config:
+  models:          ["ollama:gemma3:4b", "ollama:qwen3-vl:4b-instruct"]
+  min_score:       3.5
+
+dedup_policy:      { method: "exact", scope: "per-shard" }
+output_format:     "parquet"
+splits:            { train: 1.0 }
+delivery_layout:   "hf"                  # "ltx" for the LTX-Video trainer
+emit_datasheet:    true
+
+limits:
+  max_pages_scraped: 5000
+  max_llm_tokens:    50000000
+  max_storage_mb:    5000
+  max_runtime_seconds: 86400
+  max_cost_usd:      1

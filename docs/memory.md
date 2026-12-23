@@ -122,7 +122,7 @@ Copy `.env.example` to `.env` and fill it in. Key variables (never commit values
 | `ADH_LLM_BASE_URL`, `ADH_LLM_API_KEY` | Route all model calls through an OpenAI-compatible gateway (currently OpenRouter: `https://openrouter.ai/api/v1`) |
 | `ADH_DISCOVERY_MODEL`, `ADH_GENERATOR_MODELS`, `ADH_JUDGE_MODELS` | Override the models named in specs (comma-separated lists for the latter two) |
 | `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` | Provider keys (an OpenRouter `sk-or-...` key works as `OPENAI_API_KEY`) |
-| `TAVILY_API_KEY` | Web search for discovery |
+| `TAVILY_API_KEY`, `ADH_SEARXNG_URL` | A general web search engine; with neither, Wikipedia and Hacker News |
 | `PEXELS_API_KEY`, `OPENVERSE_API_KEY` | Media providers (Openverse works keyless) |
 | `ADH_PII_ENTITIES` | Extra Presidio entities, e.g. `PERSON` |
 | `ADH_API_KEY`, `ADH_CORS_ORIGINS` | Gateway auth / CORS |

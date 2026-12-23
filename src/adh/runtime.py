@@ -100,11 +100,11 @@ def _live_media_providers() -> tuple[list, list[str]]:
     except Exception as exc:
         gaps.append(f"media/open-images unavailable: {exc}")
     try:
-        from adh.channels.media.commons import CommonsImageProvider
+        from adh.channels.media.commons import CommonsMediaProvider
 
         if not _find_module("httpx"):
             raise ImportError("install the media extra (`uv sync --extra media`)")
-        providers.append(CommonsImageProvider())
+        providers.append(CommonsMediaProvider())
     except Exception as exc:
         gaps.append(f"media/commons unavailable: {exc}")
     try:

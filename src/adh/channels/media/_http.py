@@ -11,12 +11,12 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Callable
+from itertools import count
 from pathlib import Path
 from typing import Any
 
 USER_AGENT = "adh-dataset-tool/0.1"
 MAX_WAIT_S = 60.0
-_ATTEMPTS = 4
 _DEFAULT_WAIT_S = 5.0
 _sleep = time.sleep  # indirection so tests can fast-forward the wait
 
@@ -57,15 +57,16 @@ def get_json(
     ``is_busy`` recognises a "try again later" that arrives as a successful response.
     """
     waited = 0.0
-    for attempt in range(_ATTEMPTS):
+    for attempt in count():
         response = client.get(url, params=params, headers=headers)
         if getattr(response, "status_code", 200) not in (429, 503):
             response.raise_for_status()
             payload = response.json()
             if not is_busy(payload):
                 return payload
-        wait = _retry_after(response)
-        if waited + wait > MAX_WAIT_S or attempt == _ATTEMPTS - 1:
+        # A limit shared with others asks for one second and is still full after it.
+        wait = max(_retry_after(response), 2.0**attempt)
+        if waited + wait > MAX_WAIT_S:
             raise SourceExhaustedError(f"busy or rate limited; asks to wait {wait:.0f} s")
         _sleep(wait)
         waited += wait

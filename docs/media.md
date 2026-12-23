@@ -35,9 +35,9 @@ is loud on stderr, none fatal while another backend serves):
 | Backend | Media types | Needs | License posture |
 |---------|-------------|-------|-----------------|
 | [Open Images](https://storage.googleapis.com/openimages/web/index.html) | image | nothing; a 45 MB index, fetched once and cached | CC BY 2.0 — known |
-| [Wikimedia Commons](https://commons.wikimedia.org/) | image | nothing | CC / public domain — known |
+| [Wikimedia Commons](https://commons.wikimedia.org/) | image, video | nothing | CC / public domain — known |
 | [Openverse](https://api.openverse.org/) | image, gif | nothing, but only a handful of requests a day without the free `OPENVERSE_API_KEY` | CC / public domain — known |
-| Direct-web harvest | image, gif, video | live search port (`TAVILY_API_KEY` recommended) | **unknown**, recorded honestly |
+| Direct-web harvest | image, gif, video | live search port (`TAVILY_API_KEY` or `ADH_SEARXNG_URL` recommended) | **unknown**, recorded honestly |
 | [Pexels](https://www.pexels.com/api/) | video | `PEXELS_API_KEY` | Pexels-License |
 | yt-dlp | video | `webvideo` extra (`uv sync --extra webvideo`) | site terms → `"unknown"` unless recognized |
 
@@ -47,7 +47,10 @@ The index covers 41,620 photos under 6,872 labels, so searches should name one v
 subjects. For thousands, or for rare subjects, add a free Openverse key. A source that is busy or out
 of quota is dropped for the rest of the run, and the others carry on.
 
-There is no keyless source of video yet: video jobs need Pexels, yt-dlp or a search key.
+Clips without a key come from Commons, as WebM of at most 1080p. Most are CC BY-SA, so the spec has
+to allow that licence; [`examples/local_videos.yaml`](../examples/local_videos.yaml) does. The models
+look at four frames of each clip. Commons search is shared and often busy: the run waits up to a
+minute, then goes on with the other sources.
 
 ## License ladder (two-layer policy)
 

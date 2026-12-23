@@ -39,7 +39,7 @@ def test_media_channel_is_a_composite_even_without_keys_or_extras(capsys):
     assert isinstance(media.provider, CompositeMediaProvider)
     names = _names(channels)
     # the zero-config backends always wire, in composite priority order
-    assert names[:3] == ["OpenImagesProvider", "CommonsImageProvider", "OpenverseImageProvider"]
+    assert names[:3] == ["OpenImagesProvider", "CommonsMediaProvider", "OpenverseImageProvider"]
     # partial label matches come after every source that can match the query exactly
     assert names[-1] == "OpenImagesProvider" and media.provider.providers[-1].loose
     assert "DirectWebMediaProvider" in names
@@ -57,7 +57,7 @@ def test_pexels_joins_when_its_key_is_set(monkeypatch, capsys):
 
     assert names == [
         "OpenImagesProvider",
-        "CommonsImageProvider",
+        "CommonsMediaProvider",
         "OpenverseImageProvider",
         "PexelsMediaProvider",
         "DirectWebMediaProvider",

@@ -42,8 +42,8 @@ logger = logging.getLogger(__name__)
 # locator = search query directly.
 _LOCATOR_PREFIXES = ("pexels://", "media://")
 
-# Staged file extension + declared format per hit media type. Video stays mp4:
-# every video provider targets mp4 renditions (trainers want mp4).
+# Staged file extension + declared format per hit media type. Video is mp4 unless its
+# link, or the file once it is here, says WebM.
 _EXT_FOR_TYPE: dict[str, str] = {
     "video": "mp4",
     "gif": "gif",
@@ -64,11 +64,11 @@ _MAX_SEARCH = 1000
 
 def _ext_for(hit: MediaHit) -> str:
     """Staged extension + declared format for one hit."""
+    path = urlsplit(hit.download_url.strip()).path.rsplit("/", 1)[-1]
     if hit.media_type == "video":
-        return "mp4"
+        return "webm" if path.lower().endswith(".webm") else "mp4"
     if hit.media_type != "image":
         return _EXT_FOR_TYPE.get(hit.media_type, "bin")
-    path = urlsplit(hit.download_url.strip()).path.rsplit("/", 1)[-1]
     if "." in path and path.rsplit(".", 1)[1].lower() in _IMAGE_URL_EXTS:
         return path.rsplit(".", 1)[1].lower()
     return "jpg"
@@ -171,7 +171,8 @@ class MediaChannel:
                     height=measured.height or 0,
                     duration_s=measured.duration_s or 0.0,
                 )
-                ext = _EXT_FOR_TYPE.get(measured.media_type, ext)
+                is_video = measured.media_type == "video"
+                ext = measured.container if is_video else _EXT_FOR_TYPE[measured.media_type]
                 staging.write_meta(clip, meta | _measured_meta(hit, ext))
                 if not _passes_filters(hit, constraints):
                     continue

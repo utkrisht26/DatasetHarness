@@ -10,7 +10,7 @@ import pytest
 from adh.channels.media import CompositeMediaProvider, InMemoryMediaProvider, MediaHit
 from adh.channels.media import _http
 from adh.channels.media._http import SourceExhaustedError, get_json
-from adh.channels.media.commons import CommonsImageProvider
+from adh.channels.media.commons import CommonsMediaProvider
 from adh.channels.media.openimages import OpenImagesProvider
 
 
@@ -70,6 +70,22 @@ def test_a_short_rate_limit_is_waited_out(waits):
 
     assert get_json(client, "https://x.example") == {"ok": 1}
     assert waits == [7.0]
+
+
+def test_a_limit_shared_with_others_is_given_time_to_clear(waits):
+    full = _Response(status=429, headers={"retry-after": "1"})
+    client = _Client(full, full, full, full, _Response({"ok": 1}))
+
+    assert get_json(client, "https://x.example") == {"ok": 1}
+    assert waits == [1.0, 2.0, 4.0, 8.0]
+
+
+def test_a_source_that_stays_full_is_left_within_a_minute(waits):
+    client = _Client(*[_Response(status=429, headers={"retry-after": "1"})] * 20)
+
+    with pytest.raises(SourceExhaustedError):
+        get_json(client, "https://x.example")
+    assert 0 < sum(waits) <= 60
 
 
 def test_a_long_rate_limit_ends_the_source_instead_of_sleeping(waits):
@@ -219,9 +235,9 @@ def test_commons_hits_carry_licence_credit_and_a_modest_size():
             ]
         }
     }
-    provider = CommonsImageProvider(client=_Client(_Response(reply)))
+    provider = CommonsMediaProvider(client=_Client(_Response(reply)))
 
-    hits = provider.search("Eiffel tower", limit=10)
+    hits = provider.search("Eiffel tower", limit=10, media_types=("image",))
 
     assert [(h.title, h.license) for h in hits] == [
         ("Eiffel Tower", "CC-BY-SA-3.0"),
@@ -249,27 +265,62 @@ def test_commons_hits_carry_licence_credit_and_a_modest_size():
 def test_commons_licence_names(name, expected):
     reply = {"query": {"pages": [_page(1, "File:A.jpg", name)]}}
 
-    [hit] = CommonsImageProvider(client=_Client(_Response(reply))).search("a", limit=1)
+    [hit] = CommonsMediaProvider(client=_Client(_Response(reply))).search(
+        "a", limit=1, media_types=("image",)
+    )
 
     assert hit.license == expected
+
+
+def _file(type_, width, height, name):
+    return {"type": type_, "width": width, "height": height, "src": f"https://up.example/{name}"}
+
+
+def test_commons_clips_are_webm_of_at_most_1080p():
+    """No transcode is H.264, and originals run to hundreds of megabytes."""
+    big = _page(1, "File:Waves.webm", "CC BY-SA 4.0", mime="video/webm")
+    big["videoinfo"] = [
+        {
+            **big.pop("imageinfo")[0],
+            "duration": 39.1,
+            "width": 3840,
+            "height": 2160,
+            "derivatives": [
+                _file('video/webm; codecs="vp9, opus"', 854, 480, "480p.webm"),
+                _file('video/quicktime; codecs="mp4v"', 640, 360, "360p.mov"),
+                _file('video/webm; codecs="vp9, opus"', 1920, 1080, "1080p.webm"),
+            ],
+        }
+    ]
+    client = _Client(_Response({"query": {"pages": [big]}}))
+
+    [hit] = CommonsMediaProvider(client=client).search("waves", limit=5, media_types=("video",))
+
+    assert client.gets[0]["gsrsearch"] == "filetype:video waves"
+    assert (hit.media_type, hit.duration_s, hit.width, hit.height) == ("video", 39.1, 1920, 1080)
+    assert hit.download_url == "https://up.example/1080p.webm"
+    assert hit.license == "CC-BY-SA-4.0"
 
 
 def test_commons_busy_reply_is_retried_not_read_as_no_results(waits):
     busy = {"error": {"code": "cirrussearch-too-busy-error", "info": "Search is too busy."}}
     found = {"query": {"pages": [_page(1, "File:A.jpg", "CC0")]}}
-    provider = CommonsImageProvider(client=_Client(_Response(busy), _Response(found)))
+    provider = CommonsMediaProvider(client=_Client(_Response(busy), _Response(found)))
 
-    assert len(provider.search("a", limit=1)) == 1
+    assert len(provider.search("a", limit=1, media_types=("image",))) == 1
     assert len(waits) == 1
 
 
 def test_commons_error_reply_raises():
     refused = {"error": {"code": "badvalue", "info": "Unrecognized value."}}
-    provider = CommonsImageProvider(client=_Client(_Response(refused)))
+    provider = CommonsMediaProvider(client=_Client(_Response(refused)))
 
     with pytest.raises(RuntimeError, match="Unrecognized value"):
-        provider.search("a", limit=1)
+        provider.search("a", limit=1, media_types=("image",))
 
 
 def test_commons_without_matches_is_empty():
-    assert CommonsImageProvider(client=_Client(_Response({}))).search("zzz", limit=3) == []
+    assert (
+        CommonsMediaProvider(client=_Client(_Response({}), _Response({}))).search("zzz", limit=3)
+        == []
+    )

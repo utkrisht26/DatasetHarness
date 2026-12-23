@@ -35,6 +35,7 @@ _ROLE_BY_SUFFIX = {
     ".mp4": "video",
     ".mov": "video",
     ".m4v": "video",
+    ".webm": "video",
     ".jpg": "image",
     ".jpeg": "image",
     ".png": "image",
@@ -84,15 +85,17 @@ def package_asset(seed: SeedPoint, *, spec: JobSpec) -> Candidate | None:
     # The content-addressed filename IS the asset identity; the sidecar is
     # acquisition-time metadata captured by the channel.
     sha = clip.stem if len(clip.stem) == 64 else (seed.source_sha256 or "")
+    # The staged file keeps its link's extension; the format was read from the file itself.
+    format_ = str(meta.get("format") or clip.suffix.lstrip(".").lower() or "bin")
     media = MediaRef(
         role=str(meta.get("media_type") or _ROLE_BY_SUFFIX.get(clip.suffix.lower(), "video")),
-        path=f"media/{sha}{clip.suffix.lower()}",
+        path=f"media/{sha}.{format_}",
         sha256=sha,
         bytes=clip.stat().st_size,
         duration_s=_opt_float(meta.get("duration_s")),
         width=_opt_int(meta.get("width")),
         height=_opt_int(meta.get("height")),
-        format=str(meta.get("format") or clip.suffix.lstrip(".").lower() or "bin"),
+        format=format_,
         attribution=meta.get("attribution"),
     )
     caption = _caption_from(meta)
