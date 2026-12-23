@@ -446,6 +446,19 @@ def test_support_that_the_source_does_not_contain_counts_as_none(monkeypatch, cl
     assert result.objections == (f'a: "{claim}" is not in the source',)
 
 
+def test_saying_that_there_is_no_quote_is_not_a_quote(monkeypatch):
+    """It counted as one wherever the text happens to use the word "source"."""
+    checks = [{"claim": "Nero built it", "fact": "Not in the source.", "verdict": "right"}]
+    judge = Scripted(
+        json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}),
+        _answer("not in the source"),
+    )
+
+    result = _ask(_panel(monkeypatch, a=judge), source="Its source was a spring near Subiaco.")
+
+    assert result.objections == ('a: "Nero built it" is not in the source',)
+
+
 @pytest.mark.parametrize(
     "claim, quote",
     [
