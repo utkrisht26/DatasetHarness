@@ -8,14 +8,14 @@ license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "utkrisht26", email = "utkrisht261@gmail.com" }]
 # Core deps are intentionally light. The reuse-libraries (Crawl4AI, deepagents,
-# huggingface_hub, langchain-mcp-adapters) are OPTIONAL extras, imported lazily
-# behind adapters so the harness runs and is fully testable without them.
+# huggingface_hub) are OPTIONAL extras, imported lazily behind adapters so the harness
+# runs and is fully testable without them.
 dependencies = [
     "pydantic>=2.7",
     "python-dotenv>=1.0",
     "pyyaml>=6.0",
     "jsonschema>=4.20",
-    "langchain-openrouter>=0.2.8",
+    "httpx>=0.27",  # polite page loads and the web search that needs no account
 ]
 
 [project.optional-dependencies]
@@ -35,15 +35,15 @@ media = ["httpx>=0.27", "pillow>=10", "av>=12"]
 # a moving floor. The DEFAULT yt-dlp DRM refusal IS our Netflix boundary; the
 # bypass flags (allow_unplayable_formats / ignore_no_formats_error) are never set.
 webvideo = ["yt-dlp>=2025.01.01"]
-# deepagents research loop + MCP tool loading (Phase 1.0/1.2); `langchain` provides
-# init_chat_model for the provider-generic LlmRelevanceJudge AND Engine B's
-# LlmGenerator + LLM-as-jury panel (Phase 2.2/2.3).
+# deepagents research loop (Phase 1.0); `langchain` provides init_chat_model for the
+# provider-generic LlmRelevanceJudge AND Engine B's LlmGenerator + LLM-as-jury panel
+# (Phase 2.2/2.3).
 agents = [
     "deepagents>=0.6",
     "langchain>=0.3",
-    "langchain-mcp-adapters>=0.1",
     "langchain-anthropic>=0.3",
     "langchain-openai>=0.2",
+    "langchain-openrouter>=0.2.8",
     "langchain-ollama>=0.3",  # local models (`ollama:<model>` ids) — no API key needed
 ]
 # Engine B deterministic Tier-1 verifiers (Phase 2.3 step 5). `sympy` backs the
