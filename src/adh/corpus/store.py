@@ -56,7 +56,10 @@ class LocalCorpusStore:
         digest = sha256_hex(content)
         path = self._blob_dir(job_id) / f"{digest}.txt"
         if not path.exists():
-            path.write_text(content, encoding="utf-8")
+            # Under its final name only once it is whole: what exists is never written again.
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(content, encoding="utf-8")
+            tmp.replace(path)
         return str(path)
 
     def get(self, content_uri: str) -> str:
