@@ -54,7 +54,7 @@ uv pip install -e '.[all]'   # + Crawl4AI, deepagents, huggingface_hub adapters
 | Stop on saturation (primary signal) | `orchestration/saturation.py` | `test_engine_a_saturation_skips_remaining_web` |
 | Never exceed limits (circuit-breaker floor) | `orchestration/limits.py` | `test_engine_a_circuit_breaker_floor` |
 | Resume cleanly after a kill | `orchestration/state.py` | `test_engine_a_resume_skips_completed` |
-| Modes: auto / seeded / fixed | `agent.discover` / `_fixed_plan` | `test_fixed_mode_wraps_seeds`, `test_seeded_mode_enriches_goal` |
+| Modes: auto / seeded / fixed | `agent.discover` / `fixed_plan` | `test_fixed_mode_wraps_seeds`, `test_seeded_mode_enriches_goal` |
 | Coverage-gap re-discovery loop | `agent.rediscover` | `test_rediscover_merges_new_sources` |
 
 Run the offline end-to-end demo: `uv run python examples/demo_offline.py`.

@@ -7,7 +7,7 @@ runs autonomous via :class:`AutoApprover`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Protocol, runtime_checkable
 
 from .models import FetchPlan, RankedSource
@@ -57,17 +57,15 @@ class CallbackApprover:
 def apply_decision(plan: FetchPlan, decision: ApprovalDecision) -> FetchPlan:
     """Return a new plan containing only the approved sources / synthesis aspects."""
     sources = tuple(s for s in plan.sources if decision.approves(s))
-    synthesis = plan.synthesis_aspects if decision.approve_synthesis else ()
-    notes = list(plan.notes) + [
+    note = (
         f"approval: {len(sources)}/{len(plan.sources)} sources, "
         f"synthesis={'on' if decision.approve_synthesis else 'off'} ({decision.reason})"
-    ]
-    return FetchPlan(
-        job_id=plan.job_id,
+    )
+    return replace(
+        plan,
         sources=sources,
-        synthesis_aspects=synthesis,
-        aspects=plan.aspects,
-        notes=notes,
+        synthesis_aspects=plan.synthesis_aspects if decision.approve_synthesis else (),
+        notes=[*plan.notes, note],
     )
 
 

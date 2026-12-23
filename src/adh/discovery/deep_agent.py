@@ -28,6 +28,7 @@ import logging
 import re
 import time
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import Lock
@@ -37,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from adh.contract import DiscoveryMode, JobSpec, SourceChannel
 from adh.junk import is_junk_source
-from adh.llm import TokenUsage, UsageTracker
+from adh.llm import CandidateAssessment, TokenUsage, UsageTracker
 from adh.llm.response_logging import (
     bind_model_response_operation,
     capture_model_responses,
@@ -69,13 +70,11 @@ from .agent import (
     dedupe_and_rank,
     domain_allowed,
     fixed_plan,
-    freshness_ok,
     goal_text,
-    license_ok,
-    score_candidate,
+    rank_source,
     target_shape,
 )
-from .models import Aspect, CandidateSource, FetchPlan, RankedSource, SourceEvaluation
+from .models import Aspect, CandidateSource, FetchPlan, RankedSource
 from .research import RESEARCH_TOOLS, DiscoveryResearchState
 
 logger = logging.getLogger(__name__)
@@ -338,8 +337,9 @@ def build_discovery_tools(
         }
         research_dir = Path(work_dir) / "research"
         research_dir.mkdir(parents=True, exist_ok=True)
-        with (research_dir / "search_plan.json").open("w", encoding="utf-8") as stream:
-            json.dump(payload, stream, indent=2)
+        (research_dir / "search_plan.json").write_text(
+            json.dumps(payload, indent=2), encoding="utf-8"
+        )
         with plan_execution_lock:
             for completed in executed_plan_queries.values():
                 completed.clear()
@@ -418,8 +418,9 @@ def build_discovery_tools(
                 rel_path = f"research/{tool_name}_{counters[counter]}.json"
             path = Path(work_dir) / rel_path
             path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("w", encoding="utf-8") as stream:
-                json.dump({"query": query, "results": results}, stream, indent=2)
+            path.write_text(
+                json.dumps({"query": query, "results": results}, indent=2), encoding="utf-8"
+            )
             research.record_search(tool_name, query, rel_path, len(results))
         prefix = "Search" if channel == "web" else "Dataset search"
         guidance = (
@@ -488,14 +489,10 @@ def build_discovery_tools(
             return f"No sample content available for dataset '{dataset_id}'."
 
         safe_id = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in dataset_id)
-        filename = f"dataset_sample_{safe_id}.txt"
-        rel_path = f"research/{filename}"
-        abs_dir = Path(work_dir) / "research"
-        abs_dir.mkdir(parents=True, exist_ok=True)
-        abs_path = abs_dir / filename
-
-        with open(abs_path, "w", encoding="utf-8") as f:
-            f.write(sample)
+        rel_path = f"research/dataset_sample_{safe_id}.txt"
+        path = Path(work_dir) / rel_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(sample, encoding="utf-8")
 
         return _nudge(
             f"Sample content for dataset '{dataset_id}' has been saved to virtual path "
@@ -623,26 +620,24 @@ def _build_tracer(
                 "tool": call["name"],
                 "output": output_text,
             }
-            if telemetry is not None:
-                telemetry.emit(
-                    "discovery",
-                    "research.batch.completed",
-                    operation_id=progress.operation_id,
-                    attributes={**attributes, "action": progress.action},
-                )
+            self._emit(
+                "discovery",
+                "research.batch.completed",
+                operation_id=progress.operation_id,
+                attributes={**attributes, "action": progress.action},
+            )
             if progress.action == "review":
                 hint = research.review_hint()
                 logger.info(
                     "deep-agent recovery window for reviewing existing results: %s",
                     hint,
                 )
-                if telemetry is not None:
-                    telemetry.emit(
-                        "discovery",
-                        "guard.review_pending",
-                        operation_id=progress.operation_id,
-                        attributes={**attributes, "guidance": hint},
-                    )
+                self._emit(
+                    "discovery",
+                    "guard.review_pending",
+                    operation_id=progress.operation_id,
+                    attributes={**attributes, "guidance": hint},
+                )
             elif progress.action == "stop":
                 if self._stop is None:
                     self._stop = DiscoveryNoProgress(
@@ -650,44 +645,63 @@ def _build_tracer(
                         f"unproductive research batches (last tool: {call['name']}; "
                         f"{_short(output_text)})"
                     )
-                if telemetry is not None:
-                    telemetry.emit(
-                        "discovery",
-                        "guard.no_progress",
-                        status="failed",
-                        operation_id=progress.operation_id,
-                        attributes=attributes,
-                    )
+                self._emit(
+                    "discovery",
+                    "guard.no_progress",
+                    status="failed",
+                    operation_id=progress.operation_id,
+                    attributes=attributes,
+                )
 
         @staticmethod
-        def _operation_id(kwargs) -> str:
-            value = kwargs.get("run_id")
-            return str(value) if value is not None else uuid.uuid4().hex
+        def _emit(phase: str, event: str, **fields) -> None:
+            if telemetry is not None:
+                telemetry.emit(phase, event, **fields)
 
         @staticmethod
-        def _parent_id(kwargs) -> str | None:
-            value = kwargs.get("parent_run_id")
-            return str(value) if value is not None else parent_operation_id
+        def _ids(kwargs) -> dict[str, str | None]:
+            """The operation LangChain is reporting on, and the one it belongs to."""
+            run_id, parent_id = kwargs.get("run_id"), kwargs.get("parent_run_id")
+            return {
+                "operation_id": str(run_id) if run_id is not None else uuid.uuid4().hex,
+                "parent_operation_id": str(parent_id)
+                if parent_id is not None
+                else parent_operation_id,
+            }
+
+        @staticmethod
+        def _elapsed_ms(started: float | None) -> float | None:
+            return (time.perf_counter() - started) * 1_000 if started else None
+
+        def _end_tool(self, ids) -> tuple[str, str, float | None]:
+            """The finished tool's name, its phase, and how long it took."""
+            started = self._tool_started.pop(ids["operation_id"], None)
+            name = self._tool_names.pop(ids["operation_id"], "tool")
+            return name, self._tool_phase(name), self._elapsed_ms(started)
+
+        @staticmethod
+        def _tool_phase(name: str) -> str:
+            return "planning" if name == "submit_search_plan" else "discovery"
 
         def _model_start(self, serialized, input_count: int, kwargs) -> None:
-            operation_id = self._operation_id(kwargs)
-            bind_model_response_operation(operation_id, self._parent_id(kwargs), telemetry)
-            self._model_started[operation_id] = time.perf_counter()
-            if telemetry is not None:
-                model_id = (serialized or {}).get("id") or (serialized or {}).get("name")
-                telemetry.emit(
-                    "discovery",
-                    "model.started",
-                    status="started",
-                    operation_id=operation_id,
-                    parent_operation_id=self._parent_id(kwargs),
-                    attributes={
-                        "model": model_id,
-                        "model_name": (kwargs.get("invocation_params") or {}).get("model_name")
-                        or (kwargs.get("invocation_params") or {}).get("model"),
-                        "input_batches": input_count,
-                    },
-                )
+            ids = self._ids(kwargs)
+            bind_model_response_operation(
+                ids["operation_id"], ids["parent_operation_id"], telemetry
+            )
+            self._model_started[ids["operation_id"]] = time.perf_counter()
+            serialized = serialized or {}
+            params = kwargs.get("invocation_params") or {}
+            self._emit(
+                "discovery",
+                "model.started",
+                status="started",
+                **ids,
+                attributes={
+                    "model": serialized.get("id") or serialized.get("name"),
+                    "model_name": params.get("model_name") or params.get("model"),
+                    "input_batches": input_count,
+                },
+            )
 
         def on_chat_model_start(self, serialized, messages, **kwargs) -> None:
             self._model_start(serialized, len(messages), kwargs)
@@ -698,86 +712,63 @@ def _build_tracer(
         def on_tool_start(self, serialized, input_str, **kwargs) -> None:
             self.tool_calls += 1
             name = (serialized or {}).get("name") or kwargs.get("name") or "tool"
-            operation_id = self._operation_id(kwargs)
-            self._tool_started[operation_id] = time.perf_counter()
-            self._tool_names[operation_id] = name
-            phase = "planning" if name == "submit_search_plan" else "discovery"
+            ids = self._ids(kwargs)
+            self._tool_started[ids["operation_id"]] = time.perf_counter()
+            self._tool_names[ids["operation_id"]] = name
             logger.info("deep-agent → tool %s(%s)", name, _short(input_str))
-            if telemetry is not None:
-                telemetry.emit(
-                    phase,
-                    "tool.started",
-                    status="started",
-                    operation_id=operation_id,
-                    parent_operation_id=self._parent_id(kwargs),
-                    attributes={"tool": name, "input": input_str},
-                )
+            self._emit(
+                self._tool_phase(name),
+                "tool.started",
+                status="started",
+                **ids,
+                attributes={"tool": name, "input": input_str},
+            )
 
         def on_tool_end(self, output, **kwargs) -> None:
             logger.debug("deep-agent ← %s", _short(output))
-            operation_id = self._operation_id(kwargs)
-            started = self._tool_started.pop(operation_id, None)
-            name = self._tool_names.pop(operation_id, "tool")
-            phase = "planning" if name == "submit_search_plan" else "discovery"
+            ids = self._ids(kwargs)
+            name, phase, duration_ms = self._end_tool(ids)
             output_text = str(getattr(output, "content", output))
             failed = getattr(output, "status", None) == "error"
             unproductive = name in RESEARCH_TOOLS and (
                 failed or _UNPRODUCTIVE_TOOL_OUTPUT.search(output_text) is not None
             )
-            if telemetry is not None:
-                telemetry.emit(
-                    phase,
-                    "tool.completed",
-                    status=("failed" if failed else "empty" if unproductive else "succeeded"),
-                    operation_id=operation_id,
-                    parent_operation_id=self._parent_id(kwargs),
-                    duration_ms=((time.perf_counter() - started) * 1_000 if started else None),
-                    attributes={
-                        "tool": name,
-                        "output": output_text,
-                    },
-                )
+            self._emit(
+                phase,
+                "tool.completed",
+                status="failed" if failed else "empty" if unproductive else "succeeded",
+                **ids,
+                duration_ms=duration_ms,
+                attributes={"tool": name, "output": output_text},
+            )
 
         def on_tool_error(self, error, **kwargs) -> None:
             logger.warning("deep-agent ✗ tool error: %s", _short(error))
-            operation_id = self._operation_id(kwargs)
-            started = self._tool_started.pop(operation_id, None)
-            name = self._tool_names.pop(operation_id, "tool")
-            phase = "planning" if name == "submit_search_plan" else "discovery"
-            if telemetry is not None:
-                telemetry.emit(
-                    phase,
-                    "tool.failed",
-                    status="failed",
-                    operation_id=operation_id,
-                    parent_operation_id=self._parent_id(kwargs),
-                    duration_ms=((time.perf_counter() - started) * 1_000 if started else None),
-                    attributes={
-                        "tool": name,
-                        "error_type": type(error).__name__,
-                        "error": str(error),
-                    },
-                )
+            ids = self._ids(kwargs)
+            name, phase, duration_ms = self._end_tool(ids)
+            self._emit(
+                phase,
+                "tool.failed",
+                status="failed",
+                **ids,
+                duration_ms=duration_ms,
+                attributes={
+                    "tool": name,
+                    "error_type": type(error).__name__,
+                    "error": str(error),
+                },
+            )
 
         def on_llm_end(self, response, **kwargs) -> None:
-            log_model_response(
-                "parsed",
-                response,
-                telemetry=telemetry,
-                operation_id=self._operation_id(kwargs),
-                parent_operation_id=self._parent_id(kwargs),
-            )
-            delta = 0
-            input_tokens = 0
-            output_tokens = 0
+            ids = self._ids(kwargs)
+            log_model_response("parsed", response, telemetry=telemetry, **ids)
+            delta = input_tokens = output_tokens = 0
             for generations in response.generations:
                 for generation in generations:
                     message = getattr(generation, "message", None)
                     if message is None:
                         continue
-                    research.start_batch(
-                        self._operation_id(kwargs), getattr(message, "tool_calls", [])
-                    )
+                    research.start_batch(ids["operation_id"], getattr(message, "tool_calls", []))
                     self.turns += 1
                     usage = (
                         tracker.add_message(message)
@@ -794,64 +785,47 @@ def _build_tracer(
                 delta,
                 total,
             )
-            operation_id = self._operation_id(kwargs)
-            started = self._model_started.pop(operation_id, None)
-            if telemetry is not None:
-                telemetry.emit(
-                    "discovery",
-                    "model.completed",
-                    status="succeeded",
-                    operation_id=operation_id,
-                    parent_operation_id=self._parent_id(kwargs),
-                    duration_ms=((time.perf_counter() - started) * 1_000 if started else None),
-                    attributes={
-                        "turn": self.turns,
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens,
-                        "total_tokens": delta,
-                        "run_total_tokens": total,
-                    },
-                )
+            self._emit(
+                "discovery",
+                "model.completed",
+                status="succeeded",
+                **ids,
+                duration_ms=self._elapsed_ms(self._model_started.pop(ids["operation_id"], None)),
+                attributes={
+                    "turn": self.turns,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": delta,
+                    "run_total_tokens": total,
+                },
+            )
             if budget is not None and tracker is not None and total >= budget:
-                if telemetry is not None:
-                    telemetry.emit(
-                        "discovery",
-                        "guard.token_budget",
-                        status="failed",
-                        operation_id=operation_id,
-                        parent_operation_id=self._parent_id(kwargs),
-                        attributes={"used_tokens": total, "budget_tokens": budget},
-                    )
+                self._emit(
+                    "discovery",
+                    "guard.token_budget",
+                    status="failed",
+                    **ids,
+                    attributes={"used_tokens": total, "budget_tokens": budget},
+                )
                 self._stop = DiscoveryBudgetExceeded(
                     f"discovery token budget exhausted: {total}/{budget} tokens used"
                 )
 
         def on_llm_error(self, error, **kwargs) -> None:
+            ids = self._ids(kwargs)
             if kwargs.get("response") is not None:
                 log_model_response(
-                    "parsed",
-                    kwargs["response"],
-                    telemetry=telemetry,
-                    operation_id=self._operation_id(kwargs),
-                    parent_operation_id=self._parent_id(kwargs),
-                    status="failed",
+                    "parsed", kwargs["response"], telemetry=telemetry, **ids, status="failed"
                 )
             logger.warning("deep-agent ✗ model error: %s", _short(error))
-            operation_id = self._operation_id(kwargs)
-            started = self._model_started.pop(operation_id, None)
-            if telemetry is not None:
-                telemetry.emit(
-                    "discovery",
-                    "model.failed",
-                    status="failed",
-                    operation_id=operation_id,
-                    parent_operation_id=self._parent_id(kwargs),
-                    duration_ms=((time.perf_counter() - started) * 1_000 if started else None),
-                    attributes={
-                        "error_type": type(error).__name__,
-                        "error": str(error),
-                    },
-                )
+            self._emit(
+                "discovery",
+                "model.failed",
+                status="failed",
+                **ids,
+                duration_ms=self._elapsed_ms(self._model_started.pop(ids["operation_id"], None)),
+                attributes={"error_type": type(error).__name__, "error": str(error)},
+            )
 
     return _AgentTracer()
 
@@ -955,7 +929,7 @@ class DeepAgentDiscoveryAgent:
             budget=budget,
             check_stop=tracer.raise_if_stopped,
             record_tool_result=tracer.record_tool_result,
-            research_state=research_state,
+            research=research_state,
             telemetry=telemetry,
             parent_operation_id=parent_operation_id,
         )
@@ -1063,12 +1037,12 @@ class DeepAgentDiscoveryAgent:
         spec: JobSpec,
         work_dir: Path,
         *,
-        budget: int | None = None,
-        check_stop: Callable[[], None] | None = None,
-        record_tool_result: Callable[[dict, Any], None] | None = None,
-        research_state: DiscoveryResearchState | None = None,
-        telemetry: TelemetryRecorder | None = None,
-        parent_operation_id: str | None = None,
+        budget: int | None,
+        check_stop: Callable[[], None],
+        record_tool_result: Callable[[dict, Any], None],
+        research: DiscoveryResearchState,
+        telemetry: TelemetryRecorder | None,
+        parent_operation_id: str | None,
     ):
         try:
             from deepagents import create_deep_agent
@@ -1082,7 +1056,6 @@ class DeepAgentDiscoveryAgent:
                 "deep discovery requires the agents extra: pip install 'adh[agents]'"
             ) from exc
 
-        research = research_state if research_state is not None else DiscoveryResearchState()
         report_failures = 0
 
         def handle_report_error(
@@ -1142,8 +1115,7 @@ class DeepAgentDiscoveryAgent:
 
         class DiscoveryGuardMiddleware(AgentMiddleware):
             def wrap_model_call(self, request, handler):
-                if check_stop is not None:
-                    check_stop()
+                check_stop()
                 if hint := research.review_hint():
                     system = request.system_message
                     if system is None:
@@ -1158,8 +1130,7 @@ class DeepAgentDiscoveryAgent:
                     request = request.override(system_message=system)
                 with capture_model_responses():
                     result = handler(request)
-                if check_stop is not None:
-                    check_stop()
+                check_stop()
                 report = result.structured_response
                 if isinstance(report, DiscoveryReport) and (
                     feedback := _empty_report_feedback(report, planning_gate, research)
@@ -1193,13 +1164,10 @@ class DeepAgentDiscoveryAgent:
                 return result
 
             def wrap_tool_call(self, request, handler):
-                if check_stop is not None:
-                    check_stop()
+                check_stop()
                 result = handler(request)
-                if record_tool_result is not None:
-                    record_tool_result(request.tool_call, result)
-                if check_stop is not None:
-                    check_stop()
+                record_tool_result(request.tool_call, result)
+                check_stop()
                 return result
 
         guards = [DiscoveryGuardMiddleware()]
@@ -1277,7 +1245,7 @@ class DeepAgentDiscoveryAgent:
 
     # ------------------------------------------------------------- plan mapping
     def _to_plan(self, report: DiscoveryReport, spec: JobSpec, job_id: str) -> FetchPlan:
-        notes = ["discovery: deepagents research loop"] + list(report.notes)
+        notes = ["discovery: deepagents research loop", *report.notes]
         aspects = [
             Aspect(
                 aspect_id=f"a{i}",
@@ -1300,21 +1268,17 @@ class DeepAgentDiscoveryAgent:
 
         ranked: list[RankedSource] = []
         for src in report.sources:
-            ranked_source = self._to_ranked(src, aspects, allowed, spec, notes)
-            if ranked_source is not None:
+            if (ranked_source := self._to_ranked(src, aspects, allowed, spec, notes)) is not None:
                 ranked.append(ranked_source)
 
         ranked = dedupe_and_rank(ranked)
         selected: list[RankedSource] = []
-        per_aspect: dict[str, int] = {}
+        per_aspect: Counter[str] = Counter()
         limit = max(self.config.max_candidates_per_aspect, 0)
         for source in ranked:
-            aspect_id = source.candidate.aspect_id
-            count = per_aspect.get(aspect_id, 0)
-            if count >= limit:
-                continue
-            selected.append(source)
-            per_aspect[aspect_id] = count + 1
+            per_aspect[source.candidate.aspect_id] += 1
+            if per_aspect[source.candidate.aspect_id] <= limit:
+                selected.append(source)
         dropped = len(ranked) - len(selected)
         if dropped:
             notes.append(
@@ -1378,31 +1342,13 @@ class DeepAgentDiscoveryAgent:
             published=src.published,
             discovered_via=src.discovered_via or "deep-agent",
         )
-        shape = min(max(src.shape_match, 0.0), 1.0)
-        quality = min(max(src.quality, 0.0), 1.0)
-        est_yield = max(int(src.est_yield), 0)
-        lic_ok = license_ok(src.license, spec)
-        fresh_ok = freshness_ok(src.published, spec)
-        score = score_candidate(
-            shape_match=shape,
-            quality=quality,
-            est_yield=est_yield,
-            channel=channel,
-            license_ok=lic_ok,
-            freshness_ok=fresh_ok,
-            config=self.config,
-        )
-        evaluation = SourceEvaluation(
-            source_id=cand.source_id,
-            shape_match=shape,
-            quality=quality,
-            license_ok=lic_ok,
-            freshness_ok=fresh_ok,
-            estimated_yield=est_yield,
-            score=round(score, 4),
+        assessment = CandidateAssessment(
+            shape_match=min(max(src.shape_match, 0.0), 1.0),
+            quality=min(max(src.quality, 0.0), 1.0),
+            est_yield=max(src.est_yield, 0),
             notes=src.notes,
         )
-        return RankedSource(candidate=cand, evaluation=evaluation)
+        return rank_source(cand, assessment, spec, self.config)
 
 
 # ------------------------------------------------------------------- fallback
