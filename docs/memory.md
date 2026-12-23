@@ -91,6 +91,11 @@ text and for images with captions, and never ships filler.
   next to each statement and marks it right or wrong; one wrong statement, or an accuracy score
   below 4, drops the record. gemma3:4b and qwen3-vl:4b then each dropped 4 of 5 false answers and
   kept all 5 true ones. Both missed the same one: that `list(set(x))` keeps the order.
+- **With a source, a judge must quote it** (`JUDGE_CHECK_SOURCE`, `_backed_by` in `jury.py`). A
+  live record gave an aqueduct a drop of "35 meters over 180 meters" that its source does not have,
+  and both judges scored it 5. Asked for the source's words, gemma3:4b found four of five invented
+  answers. On the fifth it quoted the claim itself, so the quote is looked up in the source. That
+  makes five of five, and all five faithful answers were kept.
 - **Keyless pictures and clips**: Open Images (first: no quota, labels confirmed by people),
   Wikimedia Commons (also video, as WebM), Openverse (`src/adh/channels/media/`). A busy or
   exhausted source is dropped for the run.
@@ -98,9 +103,10 @@ text and for images with captions, and never ships filler.
   searches side by side over keyless engines (`search/keyless.py`), nothing asked twice.
 - **Fewer pages, more from each** (`channels/web/passages.py`, `_TextQuota` in `engine_a.py`):
   on the same recorded web (`eval/bench_discovery.py`), a job on Rust macros went from 60-125
-  page requests to 11 and from 10-18 useful passages to 33; one on Roman aqueducts from 341
-  requests to 9 and from 23 passages to 32. ("Useful": at least 100 words in paragraphs that use
-  the job's own terms. The old crawls raced, hence the ranges.)
+  page requests to 12 and from 10-18 useful passages to 33; one on Roman aqueducts from 341
+  requests to 13 and from 23 passages to 31. ("Useful": at least 100 words in paragraphs that use
+  the job's own terms. The old crawls raced, hence the ranges.) Lists of links ("See also") are
+  never a passage: they name the topic most and explain nothing.
 - `adh make` (`orchestration/make.py`) tops the dataset up until the target is met.
 
 LIVERUNS

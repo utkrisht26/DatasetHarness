@@ -62,3 +62,20 @@ def test_one_page_gives_a_limited_number_of_passages():
 
 def test_a_wall_of_text_is_still_cut():
     assert all(len(p.text) <= PASSAGE_CHARS + 10 for p in split_passages("x" * 20_000))
+
+
+def test_lists_of_links_are_not_passages():
+    """A live run grounded a record on Wikipedia's "External links", so its facts were made up."""
+    links = "\n".join(f"  * Macro hygiene in language {n}" for n in range(60))
+    page = PAGE + f"\n\n## See also\n\n{links}"
+
+    passages = relevant_passages(page, ("macro hygiene",))
+
+    assert passages and not any("See also" in p for p in passages)
+    assert relevant_passages(f"## See also\n\n{links * 4}", ("macro hygiene",)) == []
+
+
+def test_a_passage_of_code_counts_as_something_to_read():
+    code = "```rust\n" + "macro_rules! m {\n    () => {};\n}\n" * 120 + "```"
+
+    assert relevant_passages(f"# Macros\n\n{code}", ("macro_rules",))

@@ -28,6 +28,10 @@ def test_judge_prompt_wraps_material_in_tags_and_asks_for_findings_before_scores
     assert '{"reasoning": "<one or two sentences>", "a": <0-5>, "b": <0-5>}' in prompt
     checking = lib.render_judge_prompt("in", "out", ("a", "b"), check_statements=True)
     assert '"verdict": "right"}], "a": <0-5>, "b": <0-5>}' in checking
+    # with a source the judge has to show the words that support each statement
+    quoting = lib.render_judge_prompt("in", "out", ("a",), source="src", check_statements=True)
+    assert "the words of the SOURCE that say it" in quoting
+    assert "the words of the SOURCE" not in checking
     swapped = lib.render_judge_prompt("in", "out", ("a",), response_first=True)
     assert swapped.index("<response>") < swapped.index("<input>")
 

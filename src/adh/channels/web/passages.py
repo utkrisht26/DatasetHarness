@@ -21,6 +21,8 @@ from dataclasses import dataclass
 PASSAGE_CHARS = 3_500  # with its headings, under what the generator reads
 MAX_PASSAGES_PER_PAGE = 6
 _MIN_CHARS = 400  # a shorter piece joins its neighbour instead of standing alone
+_FULL_LINE_WORDS = 12  # a line this long says something; a menu entry or a link does not
+_MIN_SUBSTANCE = 0.65  # share of the words that must stand in such lines, or in code
 
 _HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
 _TITLE_RE = re.compile(r"^#\s.*$", re.MULTILINE)
@@ -34,6 +36,9 @@ def relevant_passages(
 
     A page that fits in one passage is returned as it is. When nothing matches, the
     opening is returned: a page can cover a topic in words of its own.
+
+    Lists of links are left out, even if that leaves nothing. "See also" names the topic in
+    every line and explains nothing, and a model given one to write from makes up the rest.
     """
     if len(markdown) <= PASSAGE_CHARS + _MIN_CHARS:
         return [markdown]
@@ -41,9 +46,11 @@ def relevant_passages(
     # The page title names the topic above every passage, whatever the passage is about.
     bodies = [_TITLE_RE.sub("", p.body) for p in passages]
     scores = _coverage(bodies, set(_words(" ".join(terms))))
-    best = sorted(range(len(passages)), key=lambda i: (-scores[i], i))[:most]
-    chosen = [passages[i] for i in sorted(best) if scores[i] > 0] or passages[:1]
-    return [passage.text for passage in chosen]
+    substance = [_substance(body) for body in bodies]
+    readable = [i for i in range(len(passages)) if substance[i] >= _MIN_SUBSTANCE]
+    best = sorted(readable, key=lambda i: (-scores[i] * substance[i], i))[:most]
+    chosen = [i for i in sorted(best) if scores[i] > 0] or readable[:1]
+    return [passages[i].text for i in chosen]
 
 
 @dataclass(frozen=True)
@@ -114,6 +121,20 @@ def _blocks(markdown: str) -> list[str]:
             fenced = not fenced
     close()
     return out
+
+
+def _substance(body: str) -> float:
+    """The share of a passage's words that stand in full lines or in code."""
+    full = total = 0
+    fenced = False
+    for line in body.splitlines():
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+            continue
+        n = len(_WORD_RE.findall(line.lower()))
+        total += n
+        full += n if fenced or n >= _FULL_LINE_WORDS else 0
+    return full / total if total else 0.0
 
 
 def _coverage(passages: list[str], terms: set[str]) -> list[float]:

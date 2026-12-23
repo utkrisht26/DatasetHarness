@@ -77,6 +77,7 @@ worth reading. Everything between is code, so a small local model is enough.
   the topics. Links that name the topic are followed first.
 - **A page becomes several passages**, cut at its headings, because a record is written from about
   4,000 characters. A long page grounds several different records instead of one.
+- **Lists of links are never used.** They name the topic most and explain nothing.
 - **No browser unless a page needs one.** Pages load over plain HTTP; Chrome starts only for those
   whose text is drawn by scripts. robots.txt and a pause between requests to a site always apply.
 
@@ -116,6 +117,8 @@ these two for every role. `adh doctor` shows what is missing, and asks each mode
   A reply cut off at the limit is retried once with 8× the budget, capped at 32,768 tokens.
 - **Every model request times out after 600 s**, so a stalled connection cannot hang a build.
   Pass `timeout=` to `build_chat_model` to override.
+- **Records say only what their source says.** Each judge copies the words of the source that
+  support a statement, and those words are looked up; a statement without them drops the record.
 - **Records are standalone.** The generator writes records that never mention their source
   material, and returns a skip for grounding chunks with nothing to teach (navigation pages,
   job listings); the quality filter rejects records that refer to "the provided context".

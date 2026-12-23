@@ -57,6 +57,13 @@ DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MAX_TOKENS = 700
+# Looking up what a judge quotes: words of four letters or more, most of them close together.
+_QUOTE_WORD_RE = re.compile(r"[^\W\d_]{4,}")
+_QUOTE_WINDOW = 100
+_QUOTE_SHARE = 0.6
+_ANY_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?")
+_NUMBER_RE = re.compile(r"\d+(?:\.\d+)?(?!\d|st\b|nd\b|rd\b|th\b)")  # "1st" may be "first"
+_THOUSANDS_RE = re.compile(r"(?<=\d),(?=\d{3}\b)")
 # A judge that scores one of these dimensions below the floor, or calls a statement wrong,
 # doubts something the record states, and one such judge is enough. The average would hide
 # it: 2, 5, 5, 5 makes 4.25.
@@ -239,7 +246,7 @@ class LlmJuryPanel:
             used.append(model_id)
             for d in dimensions:
                 per_dim[d].append(scores[d])
-            wrong = _wrong_statements(payload) if accuracy else []
+            wrong = _wrong_statements(payload, source) if accuracy else []
             objections.extend(f"{model_id}: {statement}" for statement in wrong)
             objections.extend(
                 f"{model_id} scored {d} {scores[d]:g}: {_reason(payload, note)}"
@@ -321,14 +328,44 @@ _CHECKS_SCHEMA = {
 }
 
 
-def _wrong_statements(payload: dict) -> list[str]:
-    """What the judge marked wrong, as ``"claim" is wrong: fact``."""
+def _wrong_statements(payload: dict, source: str | None = None) -> list[str]:
+    """What the judge marked wrong, and what it called right with words the source lacks."""
     checks = payload.get("checks")
-    return [
-        f'"{check.get("claim", "")}" is wrong: {check.get("fact", "")}'
-        for check in (checks if isinstance(checks, list) else [])
-        if isinstance(check, dict) and str(check.get("verdict")).strip().lower() == "wrong"
-    ]
+    found = []
+    for check in checks if isinstance(checks, list) else []:
+        if not isinstance(check, dict):
+            continue
+        claim, fact = str(check.get("claim", "")), str(check.get("fact", ""))
+        if str(check.get("verdict")).strip().lower() == "wrong":
+            found.append(f'"{claim}" is wrong: {fact}')
+        elif source and not _backed_by(source, claim, fact):
+            found.append(f'"{claim}" is not in the source')
+    return found
+
+
+def _backed_by(source: str, claim: str, quote: str) -> bool:
+    """Whether ``quote`` comes from ``source``, and the figures of ``claim`` do too.
+
+    Asked to copy the words that support a claim, a small judge may copy the claim. This
+    looks up the quote; what it means is for the judge to say.
+    """
+    if not set(_numbers(f"{claim} {quote}")) <= set(_ANY_NUMBER_RE.findall(_plain(source))):
+        return False
+    words = set(_QUOTE_WORD_RE.findall(_plain(quote)))
+    if not words:
+        return False
+    text = _QUOTE_WORD_RE.findall(_plain(source))
+    starts = range(0, max(1, len(text) - _QUOTE_WINDOW + 1), _QUOTE_WINDOW // 4)
+    best = max(len(words.intersection(text[i : i + _QUOTE_WINDOW])) for i in starts)
+    return best / len(words) >= _QUOTE_SHARE
+
+
+def _numbers(text: str) -> list[str]:
+    return _NUMBER_RE.findall(_plain(text))
+
+
+def _plain(text: str) -> str:
+    return _THOUSANDS_RE.sub("", text.lower())
 
 
 def _reason(payload: dict, note: str) -> str:

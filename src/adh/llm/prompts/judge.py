@@ -58,8 +58,7 @@ JUDGE_REFERENCE_BLOCK = "\n\n<reference>\n{reference}\n</reference>"
 # The passage a grounded record was written from. Placeholder: {source}.
 JUDGE_SOURCE_BLOCK = (
     "\n\n<source>\n{source}\n</source>\n\n"
-    "The RESPONSE was written from the SOURCE. A statement that the SOURCE contradicts is "
-    "wrong. One that the SOURCE does not mention may still be right: judge it by what you know."
+    "The RESPONSE was written from the SOURCE and may state only what the SOURCE states."
 )
 
 # Asked before a judge sees a response that comes with no reference and no source.
@@ -88,14 +87,27 @@ JUDGE_CHECK_STATEMENTS = (
     '{{"checks": [{{"claim": "...", "fact": "...", "verdict": "right"}}], {keys}}}.'
 )
 
-# The reply when it is not, as for stories, whose statements need not be true.
+# The same with a source at hand. Asked to judge what the source leaves out by what they know,
+# two 4B models gave full marks to an aqueduct that "descended 35 meters over 180 meters",
+# figures its source does not have. Asked for the source's own words, they notice; and where
+# one copies the claim instead, the jury sees that the source has no such words.
+JUDGE_CHECK_SOURCE = (
+    "Go through the RESPONSE sentence by sentence and compare every name, figure, date and cause "
+    f"with the SOURCE. For each sentence that states facts (at most {MAX_CHECKS}), write in "
+    "`checks`: the `claim` in a few words, the `fact`: the words of the SOURCE that say it, "
+    'copied, or "not in the source", and `verdict`: "right" only if the SOURCE says all of it, '
+    'else "wrong". Then score. Return ONLY a JSON object: '
+    '{{"checks": [{{"claim": "...", "fact": "...", "verdict": "right"}}], {keys}}}.'
+)
+
+# The reply when accuracy is not graded, as for stories, whose statements need not be true.
 JUDGE_REASON = (
     "First give your `reasoning` in one or two sentences. Then score. Return ONLY a JSON object: "
     '{{"reasoning": "<one or two sentences>", {keys}}}.'
 )
 
 # Human message, input first. Placeholders: {input}, {output}, {evidence} (the reference,
-# source and own-answer blocks that apply), {reply} (one of the two above, its {keys} filled
+# source and own-answer blocks that apply), {reply} (one of the three above, its {keys} filled
 # with '"dim": <0-5>' pairs).
 JUDGE_USER = (
     "<input>\n{input}\n</input>\n\n<response>\n{output}\n</response>{evidence}\n\n"
@@ -141,8 +153,12 @@ def render_judge_prompt(
         if text
     )
     template = JUDGE_USER_RESPONSE_FIRST if response_first else JUDGE_USER
-    reply = (JUDGE_CHECK_STATEMENTS if check_statements else JUDGE_REASON).format(keys=keys)
-    return template.format(input=input, output=output, evidence=evidence, reply=reply)
+    reply = JUDGE_REASON
+    if check_statements:
+        reply = JUDGE_CHECK_SOURCE if source else JUDGE_CHECK_STATEMENTS
+    return template.format(
+        input=input, output=output, evidence=evidence, reply=reply.format(keys=keys)
+    )
 
 
 _DIMENSION_LINE = re.compile(r"^\s*[-*]\s+\*\*([A-Za-z_][A-Za-z0-9_]*)\*\*", re.MULTILINE)

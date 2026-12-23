@@ -374,6 +374,53 @@ def test_evidence_takes_the_place_of_the_judges_memory(monkeypatch, evidence):
     assert next(iter(evidence.values())) in prompt
 
 
+SOURCE = """The city's aqueducts and their dates of completion were:
+  * 144-140 BC Aqua Marcia
+  * 38-52 AD Aqua Claudia
+At its tallest, the bridge of Segovia reaches a height of 28.5m (93ft 6in). The construction
+used 20,400 blocks. By the early Imperial era, the aqueducts helped support a population of
+over a million, and an extravagant water supply had become a fundamental part of Roman life."""
+
+
+@pytest.mark.parametrize(
+    "claim, quote",
+    [
+        # what gemma3:4b "quoted" from this source, word for word its own claim
+        (
+            "a channel that descended 35 meters over 180 meters using arches and siphons",
+            "a channel that descended 35 meters over 180 meters using arches and siphons",
+        ),
+        ("It was praised for its elegance", "still admired for its durability and elegance"),
+        ("It reaches 31 m", "At its tallest, the bridge of Segovia reaches a height"),
+        ("It is a World Heritage Site", "not in the source"),
+        ("It is a World Heritage Site", ""),
+    ],
+)
+def test_support_that_the_source_does_not_contain_counts_as_none(monkeypatch, claim, quote):
+    checks = [{"claim": claim, "fact": quote, "verdict": "right"}]
+    judge = Scripted(json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}))
+
+    result = _ask(_panel(monkeypatch, a=judge), source=SOURCE)
+
+    assert result.objections == (f'a: "{claim}" is not in the source',)
+
+
+@pytest.mark.parametrize(
+    "claim, quote",
+    [
+        ("It is 28.5 m high", "At its tallest, the bridge of Segovia reaches a height of 28.5m"),
+        ("20400 blocks were used", "The construction used 20,400 blocks..."),
+        # a slip in copying, and "1st" where the source has a word for it
+        ("In the 1st century they fed a million", "aqueducts helped to support a population of"),
+    ],
+)
+def test_support_copied_from_the_source_stands(monkeypatch, claim, quote):
+    checks = [{"claim": claim, "fact": quote, "verdict": "right"}]
+    judge = Scripted(json.dumps({"checks": checks, "helpfulness": 5, "truthfulness": 5}))
+
+    assert _ask(_panel(monkeypatch, a=judge), source=SOURCE).objections == ()
+
+
 def test_style_only_rubrics_need_no_answer_of_the_judges_own(monkeypatch):
     judge = Scripted(_grades(vividness=5))
 
