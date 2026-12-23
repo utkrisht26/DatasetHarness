@@ -591,7 +591,7 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             agent=agent,
             channels=channels,
             approver=approver,
-            generator=HeuristicGenerator() if offline else None,
+            generator=_offline_generator(spec) if offline else None,
             judge=HeuristicJudge() if offline else None,
             usage=usage,
             max_rounds=args.max_rounds,

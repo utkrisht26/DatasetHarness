@@ -500,3 +500,22 @@ def test_cli_loop_runs_the_driver(repo_root, tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert "coverage loop" in out.lower()
     assert "exit_reason=" in out
+
+
+def test_cli_loop_without_models_packages_media_like_build_does(repo_root, tmp_path, monkeypatch):
+    """The text generator writes template sentences, which are no captions."""
+    from adh import cli
+    from adh.generation import MediaPackager
+
+    (tmp_path / "manifest.jsonl").write_text("")
+    seen = {}
+
+    def stop(*_args, **kwargs):
+        seen.update(kwargs)
+        raise RuntimeError("seen enough")
+
+    monkeypatch.setattr(cli, "run_coverage_loop", stop)
+    spec = str(repo_root / "examples" / "local_images.yaml")
+    with pytest.raises(RuntimeError, match="seen enough"):
+        cli.main(["loop", spec, "--work-dir", str(tmp_path), "--no-llm", "--no-fetch"])
+    assert isinstance(seen["generator"], MediaPackager)
