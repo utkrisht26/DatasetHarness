@@ -206,22 +206,32 @@ def run_engine_b(
         )
         _save_bstate(work, state)
 
-    # ---- generate -> verify (metered, limit-bounded, resumable) ----
-    exit_reason = _generate_and_verify(
-        seeds,
-        spec=spec,
-        generator=generator,
-        router=router,
-        novelty=novelty,
-        store=store,
-        state=state,
-        kept=kept,
-        verified_path=verified_path,
-        breaker=breaker,
-        work=work,
-        clock_seconds=clock_seconds,
-        progress=progress,
-    )
+    # ---- generate -> verify (metered, limit-bounded, resumable), then
+    # ---- curate (PII policy + per-shard dedup + decontaminate) -> records ----
+    while True:
+        exit_reason = _generate_and_verify(
+            seeds,
+            spec=spec,
+            generator=generator,
+            router=router,
+            novelty=novelty,
+            store=store,
+            state=state,
+            kept=kept,
+            verified_path=verified_path,
+            breaker=breaker,
+            work=work,
+            clock_seconds=clock_seconds,
+            progress=progress,
+        )
+        curation_notes: list[str] = []
+        records, accepted_aspects, dead, dup_count, pii_stats = _curate(
+            kept, spec=spec, schema=schema, schema_base_dir=schema_base_dir, notes=curation_notes
+        )
+        if exit_reason is not None or len(records) >= target or not progress.reached():
+            break
+        # Curation took verified records out, e.g. for personal data: make up for them.
+        progress.target += target - len(records)
     notes.extend(state.notes)
     if state.outage:
         notes.append(
@@ -248,10 +258,7 @@ def run_engine_b(
             "tier — check provider health and ADH_GENERATOR_MODELS"
         )
 
-    # ---- curate (PII policy + per-shard dedup + decontaminate) -> records ----
-    records, accepted_aspects, dead, dup_count, pii_stats = _curate(
-        kept, spec=spec, schema=schema, schema_base_dir=schema_base_dir, notes=notes
-    )
+    notes.extend(curation_notes)
     _write_dead_letter(dead_letter_path, dead)
 
     if exit_reason is None:
@@ -352,6 +359,7 @@ def _generate_and_verify(
     total = len(seeds)
     media = is_media_modality(spec.modality)
     covered = _Covered(kept)
+    state.left_open = 0
     outages = 0  # consecutive seeds lost to a model outage
     done_before = sum(1 for s in seeds if s.seed_id in state.completed_seed_ids)
     logger.info(

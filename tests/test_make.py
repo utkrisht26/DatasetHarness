@@ -100,6 +100,27 @@ def test_pictures_found_unfit_are_not_captioned_again(eyes, tmp_path):  # noqa: 
     assert len(eyes.captioned) == len(set(eyes.captioned))
 
 
+def test_records_lost_to_the_privacy_policy_are_made_up_for(eyes, tmp_path):  # noqa: F811
+    """They counted towards the target, so the pictures still at hand were left alone."""
+    caption = eyes.caption
+
+    def signed(colour):
+        reply = caption(colour)
+        if colour == "red":
+            said = json.loads(reply.content)
+            said["caption"] += " Write to bob.smith@example.com."
+            reply.content = json.dumps(said)
+        return reply
+
+    eyes.caption = signed
+    spec = _spec(3).model_copy(update={"pii_policy": "drop"})
+
+    result = _make(tmp_path, 3, spec=spec)
+
+    assert (result.outcome, result.records) == ("complete", 3)
+    assert result.build.counts["pii_dropped"] == 1
+
+
 def test_running_out_of_pictures_is_reported_as_short(eyes, tmp_path):  # noqa: F811
     eyes.off_topic = set(COLOURS[:4])
     agent = Agent()
