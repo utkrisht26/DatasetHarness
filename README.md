@@ -152,6 +152,9 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 - **Reuse before scrape before synthesize.** An existing dataset that matches the shape beats
   re-crawling the web. Synthesis covers what neither can.
 - **Coverage, not page counts, decides when to stop.** Hard limits are only a safety floor.
+- **Read little, use all of it.** Pages are picked before they are loaded, loaded only while a topic
+  still needs material, and cut into passages that each ground a different record
+  ([details](./docs/operations.md#how-the-web-is-searched-and-read)).
 - **Verification matched to the data.** Tier 1 runs a deterministic check declared in the
   record schema. Tier 2 uses an LLM jury that requires models from two or more model families
   and swaps answer positions to reduce order bias. Tier 3 combines both. Nothing ships unverified.
@@ -194,9 +197,9 @@ uv run pytest -q
 ```text
 src/adh/
   contract/       Job Spec + record schema (the locked interface)
-  discovery/      heuristic + deep-research discovery agents, ranking, approval
+  discovery/      planned, heuristic and deep-research discovery, ranking, approval
   channels/       datasets · web (Crawl4AI) · media · synthesis
-  search/         Tavily web search, Hugging Face registry
+  search/         Wikipedia, Hacker News, SearXNG, Tavily, Hugging Face registry
   orchestration/  Engine A / Engine B, saturation, run store
   generation/     seeding + LLM generation
   verification/   quality filter, deterministic verifiers, LLM jury

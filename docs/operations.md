@@ -18,7 +18,8 @@ The main settings are:
 | `OLLAMA_HOST`, `ADH_OLLAMA_NUM_CTX` | Where local models are served, and how many tokens they hold (default 8192). |
 | `ADH_LLM_BASE_URL`, `ADH_LLM_API_KEY` | Optional OpenAI-compatible model gateway. |
 | `ADH_GENERATOR_MODELS`, `ADH_JUDGE_MODELS` | Comma-separated Engine B model overrides. |
-| `TAVILY_API_KEY`, `PEXELS_API_KEY`, `OPENVERSE_API_KEY` | Discovery/media providers. |
+| `TAVILY_API_KEY`, `ADH_SEARXNG_URL` | A general search engine: Tavily, or a [SearXNG](https://docs.searxng.org) you run (its JSON format must be on). With neither, the web is searched through Wikipedia and Hacker News, which need no key. |
+| `PEXELS_API_KEY`, `OPENVERSE_API_KEY` | Media providers. |
 | `ADH_API_KEY`, `ADH_CORS_ORIGINS` | Gateway authentication and allowed browser origins. |
 | `ADH_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`. |
 | `ADH_PII_ENTITIES` | Comma-separated Presidio entity types to redact; default is direct identifiers only (email, phone, card, IBAN, IP, SSN…). Add `PERSON` for datasets about people. |
@@ -62,6 +63,27 @@ builds the dataset, and tops it up until `target_size.records` is met. All state
 | 3 | A dataset was delivered, but the sources ran out below the target |
 | 4 | Paused: a model stopped answering or a limit was reached. The same command continues |
 | 130 | Interrupted with Ctrl-C. The same command continues |
+
+### How the web is searched and read
+
+One model call plans the topics and their queries, and another says which of the pages found are
+worth reading. Everything between is code, so a small local model is enough.
+
+- **Searches run side by side**, and a topic stops searching once it has four good pages. Repeats,
+  junk sites and licences the spec refuses are dropped before the model sees them.
+- **Nothing is asked twice.** Search and model replies are kept in the work directory, so a
+  restarted run plans in no time. `--fresh` asks again.
+- **It reads only what the dataset needs:** about three passages per record wanted, shared among
+  the topics. Links that name the topic are followed first.
+- **A page becomes several passages**, cut at its headings, because a record is written from about
+  4,000 characters. A long page grounds several different records instead of one.
+- **No browser unless a page needs one.** Pages load over plain HTTP; Chrome starts only for those
+  whose text is drawn by scripts. robots.txt and a pause between requests to a site always apply.
+
+The run's notes end with a line like `web pages: 9 loaded, 6 kept (67%); 2 too short, 1 off topic`.
+Without Tavily or SearXNG the sources lean towards technology (Hacker News), and Wikipedia is
+used only if `allowed_licenses` has `CC-BY-SA-4.0`.
+[`eval/bench_discovery.py`](../eval/bench_discovery.py) measures all this without a model.
 
 ### Local models (no API key)
 

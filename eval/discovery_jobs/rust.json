@@ -1,0 +1,44 @@
+{
+  "spec": "examples/rust_async_macros.yaml",
+  "overrides": {
+    "target_size": {
+      "records": 10
+    },
+    "limits": {
+      "max_pages_scraped": 60
+    }
+  },
+  "markers": "macro|derive|TokenStream|quote!",
+  "plan": {
+    "subject": "Rust macros",
+    "aspects": [
+      {
+        "topic": "declarative async macros",
+        "keyword": "macro_rules",
+        "query": "how to write declarative async macros",
+        "question": "When should I use declarative macros?"
+      },
+      {
+        "topic": "procedural async macros",
+        "keyword": "proc_macro",
+        "query": "what is a procedural async macro",
+        "question": "How do I control macro expansion?"
+      }
+    ]
+  },
+  "good": [
+    "sigseis.dev/",
+    "blog.lanesawyer.dev/",
+    "flinect.com/",
+    "learnix-os.com/",
+    "naftuli.wtf/",
+    "developerlife.com/",
+    "labbott.name/",
+    "proc-macro-workshop",
+    "getsynth.com/",
+    "owengage.com/",
+    "tlborm/",
+    "quick-intro-to-macros",
+    "crate_crabtime"
+  ]
+}
