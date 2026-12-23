@@ -19,7 +19,7 @@ from adh.provenance import sha256_hex
 
 logger = logging.getLogger(__name__)
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+")  # letters and digits of any script
 
 
 @dataclass(frozen=True)

@@ -80,6 +80,34 @@ def test_incremental_index_matches_batch_clustering(method):
     assert index.n_distinct == sum(not a.is_duplicate for a in incremental)
 
 
+# Two answers with one Latin word in common, and the first once more with an ending changed.
+_ENGINE = (
+    "Двигатель Diesel сжимает воздух так сильно, что впрыснутое топливо загорается само, "
+    "без свечи зажигания, поэтому степень сжатия у него выше, чем у бензинового"
+)
+_TRUCK = (
+    "Грузовики чаще всего выбирают Diesel из-за высокого крутящего момента на малых "
+    "оборотах и меньшего расхода топлива на длинных дорогах между городами"
+)
+
+
+def test_near_duplicates_are_told_apart_in_any_script():
+    """Only a-z used to count, so both answers read "diesel" and one was thrown away."""
+    engine, truck, again = Deduper().cluster([_ENGINE, _TRUCK, _ENGINE + " мотора"])
+
+    assert not engine.is_duplicate and not truck.is_duplicate
+    assert again.is_duplicate
+
+
+def test_decontamination_reads_any_script(tmp_path):
+    held_out = tmp_path / "eval.txt"
+    held_out.write_text(_ENGINE, encoding="utf-8")
+    guard = Decontaminator.from_paths([str(held_out)])
+
+    assert guard.is_contaminated(_ENGINE)
+    assert not guard.is_contaminated(_TRUCK)
+
+
 def test_dedupe_helper_warns_on_global_scope(caplog):
     from adh.contract import DedupPolicy
 

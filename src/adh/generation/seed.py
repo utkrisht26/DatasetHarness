@@ -39,7 +39,7 @@ from .models import DEFAULT_DIFFICULTIES, DEFAULT_PERSONAS, SeedPoint
 
 logger = logging.getLogger(__name__)
 
-_WORD_RE = re.compile(r"[a-z0-9]+")
+_WORD_RE = re.compile(r"[^\W_]+")  # letters and digits of any script
 
 # ------------------------------------------------------------------ strategy names
 DEFAULT_DIVERSITY_STRATEGY = "persona+evol"  # the JobSpec contract default
