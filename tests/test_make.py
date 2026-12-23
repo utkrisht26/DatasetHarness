@@ -200,11 +200,11 @@ def cli(monkeypatch, tmp_path):
     for name in ("ADH_GENERATOR_MODELS", "ADH_JUDGE_MODELS", "ADH_DISCOVERY_MODEL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(cli, "load_dotenv_file", lambda: False)
-    monkeypatch.setattr(cli, "live_agent_factory", lambda model: lambda usage: Agent())
+    monkeypatch.setattr(cli, "live_agent_factory", lambda model, channels: lambda usage: Agent())
     monkeypatch.setattr(
         cli,
         "live_channels",
-        lambda: {SourceChannel.MEDIA: MediaChannel(provider=Library())},
+        lambda wanted: {SourceChannel.MEDIA: MediaChannel(provider=Library())},
     )
     return cli
 

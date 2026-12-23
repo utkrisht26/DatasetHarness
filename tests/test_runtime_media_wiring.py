@@ -99,3 +99,19 @@ def test_openverse_images_recipe_validates(repo_root):
     assert spec.discovery.constraints.media_types == ["image", "gif"]
     assert spec.delivery_layout == "hf"
     assert spec.record_schema_ref == "./schemas/image_caption_record.schema.json"
+
+
+def test_a_job_is_not_told_about_tools_it_does_not_use(minimal_spec_dict, capsys, caplog):
+    """A text job printed that Pexels has no key and that existing datasets are not searched."""
+    from adh.contract import JobSpec, SourceChannel
+    from adh.runtime import channels_for, live_agent_factory
+
+    spec = JobSpec(**{**minimal_spec_dict, "discovery": {"channels": ["synthesis"]}})
+
+    wanted = channels_for(spec)
+    agent = live_agent_factory(None, channels=wanted)(None)
+
+    assert live_channels(wanted) == {}
+    assert agent.media_provider is None
+    assert capsys.readouterr().err == "" and caplog.text == ""
+    assert SourceChannel.MEDIA in channels_for(spec.model_copy(update={"modality": "image"}))

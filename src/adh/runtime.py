@@ -13,15 +13,37 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Callable
+from collections.abc import Callable, Collection
+from typing import TYPE_CHECKING
 
 from adh.settings import get_settings
+
+if TYPE_CHECKING:
+    from adh.contract import JobSpec, SourceChannel
 
 logger = logging.getLogger(__name__)
 
 
-def live_ports() -> tuple:
-    """Live search and dataset-registry ports; an in-memory registry stub without its extra.
+def channels_for(spec: JobSpec) -> frozenset[SourceChannel]:
+    """The channels a job can use, so that nothing is set up, or reported missing, for others."""
+    from adh.contract import SourceChannel, is_media_modality
+
+    media = {SourceChannel.MEDIA} if is_media_modality(spec.modality) else set()
+    return frozenset(spec.discovery.channels) | media
+
+
+def live_ports(wanted: Collection[SourceChannel] | None = None) -> tuple:
+    """Live search and dataset-registry ports; an in-memory registry stub without its extra,
+    or when ``wanted`` leaves out existing datasets."""
+    from adh.contract import SourceChannel
+    from adh.search import InMemoryDatasetRegistry
+
+    use_registry = wanted is None or SourceChannel.DATASETS in wanted
+    return _live_search(), (_live_registry() if use_registry else None) or InMemoryDatasetRegistry()
+
+
+def _live_search():
+    """Web search with whatever this host has.
 
     A general search engine the user configured is used alone: Tavily (``TAVILY_API_KEY``)
     and/or their own SearXNG (``ADH_SEARXNG_URL``). Without one, web search still works
@@ -29,7 +51,6 @@ def live_ports() -> tuple:
     """
     from adh.search import (
         HackerNewsSearch,
-        InMemoryDatasetRegistry,
         SearxngSearch,
         WebSearch,
         WikipediaSearch,
@@ -47,8 +68,7 @@ def live_ports() -> tuple:
     if settings.searxng_url:
         engines.append(SearxngSearch(settings.searxng_url))
     engines = engines or [WikipediaSearch(), HackerNewsSearch()]
-    search = engines[0] if len(engines) == 1 else WebSearch(engines)
-    return search, _live_registry() or InMemoryDatasetRegistry()
+    return engines[0] if len(engines) == 1 else WebSearch(engines)
 
 
 def _live_registry():
@@ -123,8 +143,9 @@ def _live_media_providers() -> tuple[list, list[str]]:
         from adh.channels.media.direct_web import DirectWebMediaProvider
         from adh.net.httpfetch import PoliteFetcher
 
-        search, _registry = live_ports()
-        providers.append(DirectWebMediaProvider(search_provider=search, fetcher=PoliteFetcher()))
+        providers.append(
+            DirectWebMediaProvider(search_provider=_live_search(), fetcher=PoliteFetcher())
+        )
     except Exception as exc:
         gaps.append(f"media/direct-web unavailable: {exc}")
     try:
@@ -180,23 +201,46 @@ def _live_web_fetcher():
     )
 
 
-def live_channels() -> dict:
-    """Wire real acquisition channels when their extras are importable."""
+def live_channels(wanted: Collection[SourceChannel] | None = None) -> dict:
+    """Wire real acquisition channels when their extras are importable; only ``wanted`` ones."""
     from adh.contract import SourceChannel
 
     channels: dict = {}
+    wanted = frozenset(SourceChannel) if wanted is None else frozenset(wanted)
+    if SourceChannel.WEB in wanted:
+        _wire_web(channels)
+    if SourceChannel.DATASETS in wanted:
+        _wire_datasets(channels)
+    if SourceChannel.MEDIA in wanted:
+        _wire_media(channels)
+    return channels
+
+
+def _wire_web(channels: dict) -> None:
+    from adh.contract import SourceChannel
+
     try:
         from adh.channels import WebChannel
 
         channels[SourceChannel.WEB] = WebChannel(fetcher=_live_web_fetcher())
     except Exception as exc:  # pragma: no cover - needs the web extra
         print(f"[adh] web channel unavailable: {exc}", file=sys.stderr)
+
+
+def _wire_datasets(channels: dict) -> None:
+    from adh.contract import SourceChannel
+
     try:
         from adh.channels import DatasetsChannel, HfDatasetLoader
 
         channels[SourceChannel.DATASETS] = DatasetsChannel(loader=HfDatasetLoader())
     except Exception as exc:  # pragma: no cover - needs the datasets extra
         print(f"[adh] datasets channel unavailable: {exc}", file=sys.stderr)
+
+
+def _wire_media(channels: dict) -> None:
+    from adh.contract import SourceChannel
+
     try:
         # Media-agnostic by construction: whatever backends this host has compose
         # into ONE provider behind the MEDIA channel (open-web included).
@@ -213,7 +257,6 @@ def live_channels() -> dict:
         # Loud, not fatal: media jobs degrade to a coverage-gap note rather than
         # a text-about-media crawl.
         print(f"[adh] media channel unavailable: {exc}", file=sys.stderr)
-    return channels
 
 
 # How a planner's judgement is used. A topic per five target records, from two to six; stop
@@ -226,7 +269,9 @@ PLANNED_DISCOVERY = {
 }
 
 
-def live_agent_factory(discovery_model: str | None) -> Callable:
+def live_agent_factory(
+    discovery_model: str | None, *, channels: Collection[SourceChannel] | None = None
+) -> Callable:
     """Discovery over live ports, planned by ``discovery_model``; heuristic without one.
 
     The model plans and judges in a handful of calls (:class:`ModelPlanner`).
@@ -235,8 +280,10 @@ def live_agent_factory(discovery_model: str | None) -> Callable:
     configured but cannot be used is an outage, and is raised as one.
 
     The returned factory receives the run's :class:`UsageTracker` so every model call is
-    metered into that run's metrics (decision 4).
+    metered into that run's metrics (decision 4). ``channels`` are the ones the job uses,
+    all of them when it is not known yet.
     """
+    from adh.contract import SourceChannel
     from adh.discovery import (
         DeepAgentDiscoveryAgent,
         DiscoveryConfig,
@@ -245,18 +292,18 @@ def live_agent_factory(discovery_model: str | None) -> Callable:
         SourceDiscoveryAgent,
     )
 
-    search, registry = live_ports()
+    search, registry = live_ports(channels)
+    use_media = channels is None or SourceChannel.MEDIA in channels
 
     def factory(usage):
+        media = live_media_provider() if use_media else None
         if discovery_model is None:
-            return SourceDiscoveryAgent(
-                search=search, registry=registry, media_provider=live_media_provider()
-            )
+            return SourceDiscoveryAgent(search=search, registry=registry, media_provider=media)
         planned = SourceDiscoveryAgent(
             llm=ModelPlanner(discovery_model, usage=usage),
             search=search,
             registry=registry,
-            media_provider=live_media_provider(),
+            media_provider=media,
             config=DiscoveryConfig(**PLANNED_DISCOVERY),
         )
         if get_settings().discovery_agent != "deep":

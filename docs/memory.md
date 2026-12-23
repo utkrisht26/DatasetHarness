@@ -87,11 +87,17 @@ text and for images with captions, and never ships filler.
   checked by two others looking at it again (`verification/jury.py`).
 - **Judging needs evidence.** Small judges believe what they read: shown five false answers about
   Python, gemma3:4b gave all five full marks. Each judge now checks against the reference, the
-  source passage, or its own answer given *before* it sees the response, and one accuracy score
-  below 4 drops the record. With that, gemma3:4b rejected all five and kept 4 of 5 true answers.
-- **Keyless pictures**: Open Images (first: no quota, labels confirmed by people), Wikimedia
-  Commons, Openverse (`src/adh/channels/media/`). A busy or exhausted source is dropped for the run.
-- **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop.
+  source passage, or its own answer given *before* it sees the response. It writes what is true
+  next to each statement and marks it right or wrong; one wrong statement, or an accuracy score
+  below 4, drops the record. gemma3:4b and qwen3-vl:4b then each dropped 4 of 5 false answers and
+  kept all 5 true ones. Both missed the same one: that `list(set(x))` keeps the order.
+- **Keyless pictures and clips**: Open Images (first: no quota, labels confirmed by people),
+  Wikimedia Commons (also video, as WebM), Openverse (`src/adh/channels/media/`). A busy or
+  exhausted source is dropped for the run.
+- **Planned discovery** (`discovery/planner.py`): one planning call instead of a long agent loop,
+  searches side by side over keyless engines (`search/keyless.py`), nothing asked twice.
+- **Fewer pages, more from each** (`channels/web/passages.py`, `_TextQuota` in `engine_a.py`):
+  DISCOVERYNUMBERS
 - `adh make` (`orchestration/make.py`) tops the dataset up until the target is met.
 
 LIVERUNS

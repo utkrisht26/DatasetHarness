@@ -63,7 +63,7 @@ def test_cli_discover_hands_the_configured_model_to_discovery(
         monkeypatch.setenv(DISCOVERY_MODEL_ENV, env_model)
     seen: list[str | None] = []
 
-    def fake_factory(model):
+    def fake_factory(model, channels):
         seen.append(model)
         return lambda _usage: _PlanOnlyAgent()
 

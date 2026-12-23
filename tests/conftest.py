@@ -59,7 +59,7 @@ def _no_developer_configuration(monkeypatch, _isolate_process_environ):
     monkeypatch.setattr(
         adh.runtime,
         "live_ports",
-        lambda: (InMemorySearchProvider(), InMemoryDatasetRegistry()),
+        lambda *_: (InMemorySearchProvider(), InMemoryDatasetRegistry()),
     )
     return real_live_ports
 

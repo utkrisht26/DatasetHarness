@@ -56,7 +56,7 @@ from adh.generation import HeuristicGenerator
 from adh.orchestration import make_dataset, run_coverage_loop, run_engine_a, run_engine_b
 from adh.preflight import ModelRoles, ask_model, check_job, render_checks
 from adh.verification import HeuristicJudge
-from adh.runtime import live_agent_factory, live_channels
+from adh.runtime import channels_for, live_agent_factory, live_channels
 from adh.settings import (
     DISCOVERY_MODEL_ENV,
     LOCAL_JUDGES,
@@ -138,11 +138,16 @@ def _approver(args: argparse.Namespace, spec: JobSpec):
     return CallbackApprover(_interactive_decision)
 
 
+def _live_agent(args: argparse.Namespace, spec, usage: UsageTracker):
+    model = _discovery_model_from_args(args, spec)
+    return live_agent_factory(model, channels=channels_for(spec))(usage)
+
+
 def _cmd_discover(args: argparse.Namespace) -> int:
     spec = _load_spec(args)
     work_dir = Path("./runs") / (spec.job_id or spec.name)
     usage = UsageTracker()
-    agent = live_agent_factory(_discovery_model_from_args(args, spec))(usage)
+    agent = _live_agent(args, spec, usage)
     plan = agent.discover(spec, work_dir=work_dir)
     print(render_plan(plan))
     print(f"\ndiscovery LLM spend: {usage.total.total_tokens} token(s)")
@@ -156,9 +161,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
     approver = _approver(args, spec)
 
     usage = UsageTracker()
-    agent = live_agent_factory(_discovery_model_from_args(args, spec))(usage)
+    agent = _live_agent(args, spec, usage)
 
-    channels = {} if args.no_fetch else live_channels()
+    channels = {} if args.no_fetch else live_channels(channels_for(spec))
     try:
         result = run_engine_a(
             spec,
@@ -296,12 +301,12 @@ def _cmd_make(args: argparse.Namespace) -> int:
             return EXIT_FAILED
 
     usage = UsageTracker()
-    channels = live_channels()
+    channels = live_channels(channels_for(spec))
     try:
         result = make_dataset(
             spec,
             work_dir=work_dir,
-            agent=live_agent_factory(planner)(usage),
+            agent=_live_agent(args, spec, usage),
             channels=channels,
             approver=approver,
             generator=_offline_generator(spec) if args.offline else None,
@@ -565,8 +570,8 @@ def _cmd_loop(args: argparse.Namespace) -> int:
     approver = _approver(args, spec)
 
     usage = UsageTracker()
-    agent = live_agent_factory(_discovery_model_from_args(args, spec))(usage)
-    channels = {} if getattr(args, "no_fetch", False) else live_channels()
+    agent = _live_agent(args, spec, usage)
+    channels = {} if getattr(args, "no_fetch", False) else live_channels(channels_for(spec))
     base_dir = spec_base_dir(args.spec, spec)
     # --no-llm promises zero model calls: pin the deterministic collaborators so
     # neither the generator ladder nor the judge panel probes provider credentials.

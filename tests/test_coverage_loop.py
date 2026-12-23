@@ -451,7 +451,7 @@ def test_cli_loop_runs_the_driver(repo_root, tmp_path, capsys, monkeypatch):
     monkeypatch.setattr(
         cli,
         "live_agent_factory",
-        lambda _model=None: (
+        lambda _model=None, channels=None: (
             lambda _usage: SourceDiscoveryAgent(
                 registry=InMemoryDatasetRegistry(
                     datasets=[RUST_DS],
