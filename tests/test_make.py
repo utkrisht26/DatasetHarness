@@ -398,6 +398,24 @@ def test_exit_codes_tell_done_short_and_paused_apart(eyes, cli, monkeypatch, tmp
     assert cli.main(["make", spec, "--yes", "--work-dir", str(tmp_path / "c")]) == 4
 
 
+@pytest.mark.parametrize("megabytes, records", [(0.6, 1), (1.5, 0)])
+def test_no_room_for_pictures_is_not_no_pictures(eyes, tmp_path, megabytes, records):  # noqa: F811
+    """It read "no further assets could be found", or without any "no source could be fetched"."""
+    library = Library()
+    padding = bytes(int(megabytes * 1024 * 1024))
+    library.hits = [replace(hit, content=hit.content + padding) for hit in library.hits]
+    spec = _spec(3)
+    spec.limits.max_storage_mb = 1
+
+    full = _make(tmp_path, 3, spec=spec, library=library)
+    spec.limits.max_storage_mb = 50
+    raised = _make(tmp_path, 3, spec=spec, library=library)
+
+    assert (full.outcome, full.records) == ("paused", records)
+    assert "raise limits.max_storage_mb" in full.reason
+    assert raised.outcome == "complete"
+
+
 def test_a_used_up_limit_says_that_it_has_to_be_raised(eyes, tmp_path):  # noqa: F811
     """Only "run it again" was said, and that stopped at once, however often it was done."""
     caption = eyes.caption

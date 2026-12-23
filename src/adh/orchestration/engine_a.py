@@ -528,6 +528,8 @@ def _acquire(
     if exit_reason is None:
         if approved.is_empty:
             exit_reason = "no_sources"
+        elif fetch_ctx.limits_hit and len(chunks) == already:
+            exit_reason = min(fetch_ctx.limits_hit)  # not "nothing found": there was no room
         elif fetch_ctx.page_tally["failed"] and not chunks and not handoffs:
             exit_reason = "sources_unreachable"  # e.g. no network; a rerun tries them again
         elif busy and len(chunks) == already:

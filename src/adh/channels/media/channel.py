@@ -156,6 +156,7 @@ class MediaChannel:
                     clip = staging.stage(ctx.job_id, data, ext=ext)
             except StorageBudgetExceeded as exc:
                 logger.warning("media storage budget reached for job %s: %s", ctx.job_id, exc)
+                ctx.limits_hit.add("max_storage_mb")
                 break
             except Exception as exc:  # noqa: BLE001 - one dead asset ≠ dead acquisition
                 # Hotlink 403s, DRM refusals, expired rendition links: loud skip.
