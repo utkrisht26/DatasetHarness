@@ -191,10 +191,12 @@ def run_engine_b(
         progress.add(cand)
     if kept:
         notes.append(f"resumed: {len(kept)} verified candidate(s) from prior run")
-    if resume and not kept and state.completed_seed_ids and not state.counters.get("generated"):
+    decided = any(n for name, n in state.counters.items() if name != "generation_errors")
+    if resume and not kept and state.completed_seed_ids and not decided:
         # A prior build marked seeds complete but generated nothing — the signature of a
         # transient provider outage swallowed inside the generator. Bookkeeping without
-        # work must not strand the run: clear it so this build regenerates.
+        # work must not strand the run: clear it so this build regenerates. (Inputs the
+        # model looked at and skipped are work: they stay done.)
         stranded = len(state.completed_seed_ids)
         state.completed_seed_ids.clear()
         notes.append(

@@ -89,6 +89,16 @@ def test_rejections_are_made_up_for_with_further_pictures(eyes, tmp_path):  # no
     assert _colour(result.build.records[0]) not in {"red", "green", "black"}
 
 
+def test_pictures_found_unfit_are_not_captioned_again(eyes, tmp_path):  # noqa: F811
+    """When all of the first batch was off topic, every round began with it once more."""
+    eyes.off_topic = set(COLOURS[:3])
+
+    result = _make(tmp_path, 1)
+
+    assert result.outcome == "complete" and result.rounds >= 1
+    assert len(eyes.captioned) == len(set(eyes.captioned))
+
+
 def test_running_out_of_pictures_is_reported_as_short(eyes, tmp_path):  # noqa: F811
     eyes.off_topic = set(COLOURS[:4])
     agent = Agent()
