@@ -13,7 +13,6 @@ from .jury import (
 )
 from .models import (
     STAGE_JURY,
-    STAGE_PASSED,
     STAGE_QUALITY,
     STAGE_VERIFIER,
     Verdict,
@@ -26,7 +25,6 @@ __all__ = [
     "STAGE_QUALITY",
     "STAGE_VERIFIER",
     "STAGE_JURY",
-    "STAGE_PASSED",
     "QualityFilter",
     "QualityResult",
     "JudgePanel",

@@ -326,29 +326,6 @@ def _plan_uploads(bundle: _DatasetBundle) -> list[PublishFile]:
 # --- dataset card -------------------------------------------------------------
 
 
-def stamp_dataset_card(
-    dataset_dir: str | Path,
-    *,
-    license: str,
-    task_categories: Sequence[str] | None = None,
-    languages: Sequence[str] | None = None,
-) -> str:
-    """Build the full README.md text with license/task/language frontmatter stamped.
-
-    Reuses an existing card's body (and any other frontmatter keys it carried),
-    overrides ``license`` (lowercased, HF convention) / ``task_categories`` /
-    ``language``, and appends (or refreshes) a ``## Source provenance`` section
-    derived from the shard rows themselves.
-    """
-    bundle = _resolve_dataset(dataset_dir)
-    return _build_dataset_card(
-        bundle,
-        license=license,
-        task_categories=task_categories,
-        languages=languages,
-    )
-
-
 def _build_dataset_card(
     bundle: _DatasetBundle,
     *,

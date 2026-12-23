@@ -19,19 +19,17 @@ import logging
 import sys
 from typing import TextIO
 
-from adh.settings import DEFAULT_LOG_LEVEL, LOG_LEVEL_ENV, get_settings
+from adh.settings import get_settings
 
 LOGGER_NAME = "adh"
 _FORMAT = "%(asctime)s %(levelname)-7s %(name)s: %(message)s"
 _DATEFMT = "%H:%M:%S"
-_DEFAULT_LEVEL = DEFAULT_LOG_LEVEL
-_ENV_VAR = LOG_LEVEL_ENV
 
 
 def resolve_level(level: int | str | None) -> int:
     """Coerce a level (int, name like ``"debug"``, or ``None``) to a logging int.
 
-    ``None`` falls back to ``$ADH_LOG_LEVEL`` then to :data:`_DEFAULT_LEVEL`. An
+    ``None`` falls back to ``$ADH_LOG_LEVEL`` then to ``INFO``. An
     unrecognised name degrades to ``INFO`` rather than raising — a bad flag should
     never crash the entry point.
     """

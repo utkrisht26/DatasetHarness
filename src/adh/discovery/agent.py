@@ -107,7 +107,6 @@ class DiscoveryConfig:
     max_media_hits_per_query: int = 20  # one page of the smallest media API
     dataset_shape_threshold: float = 0.35  # reuse a dataset only if it plausibly matches
     web_shape_threshold: float = 0.15  # crawl when no dataset, lower bar
-    media_shape_threshold: float = 0.15  # stock clips: same low bar as crawling
     # ranking weights
     w_shape: float = 0.5
     w_quality: float = 0.3
@@ -447,11 +446,8 @@ class SourceDiscoveryAgent:
                 busy = exc
                 notes.append(f"aspect {aspect.aspect_id!r}: nothing found while busy: {exc}")
                 continue
-            passing = [
-                s for s in media if s.evaluation.shape_match >= self.config.media_shape_threshold
-            ]
-            found.extend(self._rank_and_limit(passing))
-            if not passing:
+            found.extend(self._rank_and_limit(media))
+            if not media:
                 notes.append(
                     f"aspect {aspect.aspect_id!r} routed to MEDIA but produced no sources "
                     "(no media provider configured, or no clips passed evaluation) — coverage gap"
@@ -700,17 +696,6 @@ class SourceDiscoveryAgent:
             for hit, assessment in zip(hits, assessments, strict=True)
         ]
 
-    def _evaluate(
-        self, cand: CandidateSource, draft: AspectDraft, spec: JobSpec, sample_text: str
-    ) -> RankedSource:
-        """Judge one media hit from its title and tags."""
-        assessment = self.llm.assess_candidate(
-            target_shape=self._target_shape(spec),
-            keywords=draft.keywords,
-            sample_text=sample_text,
-        )
-        return self._ranked(cand, assessment, spec)
-
     def _ranked(
         self, cand: CandidateSource, assessment: CandidateAssessment, spec: JobSpec
     ) -> RankedSource:
@@ -739,12 +724,6 @@ class SourceDiscoveryAgent:
         return RankedSource(candidate=cand, evaluation=evaluation)
 
     # ------------------------------------------------------------------ filters
-    def _license_ok(self, license_: str | None, spec: JobSpec) -> bool:
-        return license_ok(license_, spec)
-
-    def _freshness_ok(self, published: str | None, spec: JobSpec) -> bool:
-        return freshness_ok(published, spec)
-
     def _domain_allowed(self, url: str, spec: JobSpec) -> bool:
         return domain_allowed(url, spec)
 

@@ -23,7 +23,6 @@ import logging
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -130,7 +129,6 @@ def run_engine_b(
     resume: bool = True,
     schema_base_dir: Path | None = None,
     clock_seconds: Callable[[], float] = time.monotonic,
-    wallclock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
 ) -> EngineBResult:
     """Build a verified dataset from an Engine A run directory."""
     # Validate before constructing models, consuming tokens, or resetting any
@@ -847,7 +845,7 @@ class _TargetProgress:
         return len(self._aspect_ids)
 
     def reached(self) -> bool:
-        return bool(self.target) and self.distinct >= self.target
+        return self.distinct >= self.target
 
     def thin_aspects(self) -> tuple[str, ...]:
         return coverage_report(self._aspect_ids, self._aspects, self.target).thin_aspects
@@ -863,9 +861,7 @@ def _dedup_text(cand: Candidate, media_modality: bool) -> str:
 def _target_records(spec: JobSpec) -> int:
     if spec.target_size.records:
         return spec.target_size.records
-    if spec.target_size.tokens:
-        return max(1, spec.target_size.tokens // 512)
-    return 0
+    return max(1, spec.target_size.tokens // 512)  # the contract requires one of the two
 
 
 def _storage_mb(store: CorpusStore, job_id: str) -> float:

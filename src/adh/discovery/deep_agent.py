@@ -105,7 +105,6 @@ _UNPRODUCTIVE_TOOL_OUTPUT = re.compile(
     r"\(found 0 results\) have been saved)",
     re.IGNORECASE | re.DOTALL,
 )
-_RESEARCH_TOOLS = RESEARCH_TOOLS
 _INVALID_DATASET_ID = re.compile(r"[\s{}\[\]'\"]")
 _USEFUL_QUERY = re.compile(r"[^\W_]")
 
@@ -592,7 +591,6 @@ def _build_tracer(
         def __init__(self) -> None:
             self.turns = 0
             self.tool_calls = 0
-            self.consecutive_unproductive_tools = 0
             self._stop: RuntimeError | None = None
             self._tool_started: dict[str, float] = {}
             self._tool_names: dict[str, str] = {}
@@ -619,7 +617,6 @@ def _build_tracer(
             )
             if progress is None:
                 return
-            self.consecutive_unproductive_tools = progress.consecutive_unproductive
             attributes = {
                 "consecutive_unproductive": progress.consecutive_unproductive,
                 "limit": max_consecutive_unproductive_tools,
@@ -724,7 +721,7 @@ def _build_tracer(
             phase = "planning" if name == "submit_search_plan" else "discovery"
             output_text = str(getattr(output, "content", output))
             failed = getattr(output, "status", None) == "error"
-            unproductive = name in _RESEARCH_TOOLS and (
+            unproductive = name in RESEARCH_TOOLS and (
                 failed or _UNPRODUCTIVE_TOOL_OUTPUT.search(output_text) is not None
             )
             if telemetry is not None:
@@ -1051,8 +1048,6 @@ class DeepAgentDiscoveryAgent:
             raise DiscoveryAgentError(
                 f"deep agent produced no structured DiscoveryReport ({reason})"
             )
-        if not report.aspects:
-            raise DiscoveryAgentError("deep agent report contained no aspects")
         logger.info(
             "deep-agent finished: %d aspect(s), %d source(s) — %d turn(s), %d tool call(s), %d token(s)",
             len(report.aspects),

@@ -39,7 +39,6 @@ class DatasetHit:
     license: str | None = None
     downloads: int = 0
     last_modified: str | None = None
-    n_examples: int | None = None
 
 
 @runtime_checkable

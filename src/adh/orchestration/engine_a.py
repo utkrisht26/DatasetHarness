@@ -84,7 +84,6 @@ _SATURATION_CHANNELS = frozenset({SourceChannel.WEB, SourceChannel.MEDIA})
 class EngineAResult:
     job_id: str
     plan: FetchPlan
-    approved_plan: FetchPlan
     chunks: list[CorpusChunk]
     handoffs: list[SynthesisHandoff]
     metrics: RunMetrics
@@ -550,7 +549,6 @@ def _acquire(
     return EngineAResult(
         job_id=job_id,
         plan=plan,
-        approved_plan=approved,
         chunks=chunks,
         handoffs=handoffs,
         metrics=metrics,

@@ -331,11 +331,6 @@ class _StubLLM:
     def queries(self, aspect, *, n: int = 4, modality: str = "text", tried=()):
         return list(self.queries_out)[:n]
 
-    def assess_candidate(self, *, target_shape, keywords, sample_text):
-        from adh.llm import CandidateAssessment
-
-        return CandidateAssessment(shape_match=1.0, quality=1.0, est_yield=100)
-
     def domain_is_model_known(self, aspect) -> bool:
         return self.known
 

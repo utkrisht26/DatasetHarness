@@ -97,12 +97,6 @@ class LLMProvider(Protocol):
         """Judge candidates before they are fetched; one assessment each, in order."""
         ...
 
-    def assess_candidate(
-        self, *, target_shape: str, keywords: tuple[str, ...], sample_text: str
-    ) -> CandidateAssessment:
-        """Judge one media hit from its title and tags; must be cheap (no model call)."""
-        ...
-
     def domain_is_model_known(self, aspect: AspectDraft) -> bool:
         """Whether the model can synthesize this aspect with no external source."""
         ...
@@ -196,13 +190,11 @@ class HeuristicLLMProvider:
         self, candidates: Sequence[CandidateText], *, goal: str, target_shape: str
     ) -> list[CandidateAssessment]:
         return [
-            self.assess_candidate(
-                target_shape=target_shape, keywords=c.aspect.keywords, sample_text=c.text
-            )
+            self._assess(target_shape=target_shape, keywords=c.aspect.keywords, sample_text=c.text)
             for c in candidates
         ]
 
-    def assess_candidate(
+    def _assess(
         self, *, target_shape: str, keywords: tuple[str, ...], sample_text: str
     ) -> CandidateAssessment:
         sample_tokens = set(_WORD_RE.findall(sample_text.lower()))
