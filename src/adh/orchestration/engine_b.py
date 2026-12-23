@@ -31,6 +31,7 @@ from adh.contract import (
     JobSpec,
     Record,
     RecordValidationError,
+    SourceChannel,
     check_job_spec,
     get_verifier_hook,
     is_media_modality,
@@ -606,11 +607,15 @@ def load_corpus(work: Path, store: CorpusStore) -> tuple[list[CorpusChunk], list
         if kind == "chunk":
             preview = ""
             uri = row.get("content_uri", "")
-            if uri and store.exists(uri):
-                try:
-                    preview = store.get(uri).strip()[:280]
-                except (OSError, UnicodeDecodeError, ValueError):
-                    preview = ""  # binary/media URIs carry no text preview
+            is_media = row.get("source_channel") == SourceChannel.MEDIA.value
+            if uri and not is_media:
+                if not store.exists(uri):
+                    # Without it a model would write from memory and cite the page all the same.
+                    raise FileNotFoundError(
+                        f"the source text {uri} is gone, though {manifest} lists it; run from the "
+                        "folder the run was started in, put the file back, or start over"
+                    )
+                preview = store.get(uri).strip()[:280]
             chunks.append(CorpusChunk.from_manifest_row(row, text_preview=preview))
         elif kind == "handoff":
             handoffs.append(

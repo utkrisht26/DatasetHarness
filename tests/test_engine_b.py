@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -88,6 +89,20 @@ def test_engine_b_records_are_deduplicated(minimal_spec_dict, tmp_path):
     # shipped records are representatives: no two share a cluster, none flagged duplicate
     assert len(cluster_ids) == len(set(cluster_ids))
     assert all(r.is_duplicate is False for r in result.records)
+
+
+def test_nothing_is_written_when_the_source_text_is_missing(
+    minimal_spec_dict, tmp_path, monkeypatch
+):
+    """The records were made up without it, and still named the page as their source."""
+    spec = _spec(minimal_spec_dict, target_size={"records": 4})
+    monkeypatch.chdir(tmp_path)
+    _seed_corpus(spec, "run")  # a relative path, as in `--work-dir run`
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+
+    with pytest.raises(FileNotFoundError, match="the source text .* is gone"):
+        _run_b(spec, tmp_path / "run", schema_base_dir=Path(__file__).parent.parent)
 
 
 # --------------------------------------------------------------------- tier 1 (hard, real verifier)
