@@ -32,6 +32,7 @@ from adh.provenance import approx_token_count, sha256_prefixed
 from .models import Candidate, SeedPoint, make_candidate_id
 from adh.llm.prompts import (
     GENERATION_JSON_CORRECTION,
+    facts_first,
     generation_system_prompt,
     render_generation_prompt,
 )
@@ -208,7 +209,7 @@ class LlmGenerator:
         human = render_generation_prompt(seed, spec, grounding=grounding)
         gen_params = {
             **_invoke_params(spec.generation_params),
-            **schema_kwargs(self._model, _reply_schema(spec, may_skip=bool(grounding.strip()))),
+            **schema_kwargs(self._model, _reply_schema(spec, grounded=bool(grounding.strip()))),
         }
         response = self._model.invoke(
             [SystemMessage(content=sys), HumanMessage(content=human)], **gen_params
@@ -319,13 +320,24 @@ class LlmGenerator:
         return _parse_payload(message_text(response)), delta
 
 
-def _reply_schema(spec: JobSpec, *, may_skip: bool) -> dict:
+def _reply_schema(spec: JobSpec, *, grounded: bool) -> dict:
     """JSON schema of the reply the prompt asks for (see the GENERATION_SHAPE_* prompts)."""
     fields = ["input", "output"]
     if spec.verifiability_tier == VerifiabilityTier.HARD:
         fields.append("tests" if spec.modality == "code" else "reference")
     record = _object_of_strings(fields)
-    return {"anyOf": [record, _object_of_strings(["skip"])]} if may_skip else record
+    if facts_first(spec.verifiability_tier, grounded=grounded):
+        record["properties"] = {"facts": _FACTS_SCHEMA, **record["properties"]}
+        record["required"] = ["facts", *fields]
+    return {"anyOf": [record, _object_of_strings(["skip"])]} if grounded else record
+
+
+_FACTS_SCHEMA = {
+    "type": "array",
+    "minItems": 1,
+    "maxItems": 4,
+    "items": {"type": "string", "maxLength": 400},
+}
 
 
 def _object_of_strings(fields: list[str]) -> dict:

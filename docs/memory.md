@@ -116,6 +116,10 @@ text and for images with captions, and never ships filler.
   The judges are now asked only that, about the question alone, in about 4 s each. On 18 questions
   qwen3-vl:4b was right on 17 and refused every one of the eight that did not belong. It also
   refused the Eifel aqueduct, not knowing that it is Roman. gemma3:4b lets most of them through.
+- **The writer copies its facts first** (`GENERATION_FACTS_FIRST`). Asked for two to five sentences,
+  a 4B model fills them from imagination where a passage says little. On the same nine passages the
+  judge could use 4 answers written straight away, 4 with a rule to stop when the facts run out, and
+  7 that began with copied `facts`. It costs about 15 s an answer and saves attempts of two minutes.
 - **An unsupported ending is cut, not the record** (`jury._without_ending`). In one live run 10 of
   14 rejections were sentences without support, mostly a closing remark on what it all meant, and
   2 of 16 records were left. The sentences before it have been found in the source one by one, so

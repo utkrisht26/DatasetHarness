@@ -430,6 +430,39 @@ def test_a_grounded_prompt_lets_the_passage_pick_the_subject():
     assert "nothing else to ask" in grounded and "nothing else to ask" not in from_memory
 
 
+@pytest.mark.parametrize(
+    "tier, grounding, copies",
+    [
+        (2, "Tokio steals tasks.", True),
+        (3, "Tokio steals tasks.", True),
+        (2, "", False),
+        (1, "Tokio steals tasks.", False),
+    ],
+)
+def test_a_grounded_answer_starts_with_the_facts_it_is_made_of(tier, grounding, copies):
+    """Otherwise a small model fills it up with what the passage does not say."""
+    from adh.generation.generator import _reply_schema
+    from adh.generation.prompts import generation_prompt
+
+    prompt = generation_prompt(_one_seed(), _spec(tier=tier), grounding=grounding)
+    schema = _reply_schema(_spec(tier=tier), grounded=bool(grounding))
+    record = schema["anyOf"][0] if grounding else schema
+
+    assert ("First write `facts`" in prompt) == ('{"facts": [' in prompt) == copies
+    assert ("facts" in record["required"]) == copies
+    assert "{answer}" not in prompt and "{{" not in prompt
+
+
+def test_the_copied_facts_are_not_part_of_the_record():
+    import json
+
+    reply = {"facts": ["It steals tasks."], "input": "Q?", "output": "A."}
+
+    [cand] = _scripted_llm([json.dumps(reply)]).generate(_one_seed(), spec=_spec(tier=2))
+
+    assert (cand.input, cand.output) == ("Q?", "A.") and "steals" not in str(cand.to_dict())
+
+
 def test_llm_generator_clean_json_needs_no_reask():
     import json
 
