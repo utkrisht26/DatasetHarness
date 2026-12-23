@@ -38,7 +38,13 @@ from typing import Callable
 from adh.channels import FetchContext, handoffs_for
 from adh.channels.base import Channel
 from adh.contract import JobSpec, SourceChannel
-from adh.corpus import CorpusChunk, CorpusStore, LocalCorpusStore, SynthesisHandoff
+from adh.corpus import (
+    PREVIEW_CHARS,
+    CorpusChunk,
+    CorpusStore,
+    LocalCorpusStore,
+    SynthesisHandoff,
+)
 from adh.discovery import (
     ApprovalDecision,
     Approver,
@@ -189,24 +195,22 @@ def plan_run(
     # acquisition concerns and still gate every fetch inside resume_run. A usable
     # plan is parked for review (the spend already happened — discarding it would
     # waste paid discovery); an empty plan has nothing worth reviewing -> FAILED.
+    outcome: dict = {"status": RunStatus.AWAITING_APPROVAL}
     trip = CircuitBreaker(spec.limits).check(state.metrics)
     if trip is not None and trip.reason in ("max_llm_tokens", "max_cost_usd"):
-        if plan.sources or plan.synthesis_aspects:
-            state.notes = list(state.notes) + [
-                f"circuit breaker at discovery: {trip} — plan kept for review"
-            ]
-            save_state(work, state)
-            record = save_record(work, replace(record, status=RunStatus.AWAITING_APPROVAL))
-            return PlannedRun(record=record, plan=plan, work_dir=work)
-        state.notes = list(state.notes) + [f"circuit breaker at discovery: {trip}"]
-        state.exit_reason = trip.reason
+        note = f"circuit breaker at discovery: {trip}"
+        if plan.is_empty:
+            state.exit_reason = trip.reason
+            outcome = {
+                "status": RunStatus.FAILED,
+                "exit_reason": trip.reason,
+                "error": str(trip),
+            }
+        else:
+            note += " — plan kept for review"
+        state.notes.append(note)
         save_state(work, state)
-        record = save_record(
-            work, replace(record, status=RunStatus.FAILED, exit_reason=trip.reason, error=str(trip))
-        )
-        return PlannedRun(record=record, plan=plan, work_dir=work)
-
-    record = save_record(work, replace(record, status=RunStatus.AWAITING_APPROVAL))
+    record = save_record(work, replace(record, **outcome))
     return PlannedRun(record=record, plan=plan, work_dir=work)
 
 
@@ -425,9 +429,10 @@ def _acquire(
             notes.append("cancelled by operator between sources")
             break
 
-        elapsed = clock_seconds() - start
         trip = breaker.check(
-            metrics, storage_mb=_storage_mb(store, job_id), elapsed_seconds=elapsed
+            metrics,
+            storage_mb=store.size_mb(job_id),
+            elapsed_seconds=clock_seconds() - start,
         )
         if trip is not None:
             exit_reason = trip.reason
@@ -529,10 +534,10 @@ def _acquire(
             exit_reason = "no_sources"
         elif fetch_ctx.limits_hit and len(chunks) == already:
             exit_reason = min(fetch_ctx.limits_hit)  # not "nothing found": there was no room
-        elif fetch_ctx.page_tally["failed"] and not chunks and not handoffs:
+        elif (fetch_ctx.page_tally["failed"] and not chunks and not handoffs) or (
+            busy and len(chunks) == already
+        ):
             exit_reason = "sources_unreachable"  # e.g. no network; a rerun tries them again
-        elif busy and len(chunks) == already:
-            exit_reason = "sources_unreachable"
         else:
             exit_reason = "completed"
     state.exit_reason = exit_reason
@@ -591,15 +596,12 @@ def _fair_share(remaining_pages: int, remaining_sources: int, *, ceiling: int) -
     """
     if remaining_pages <= 0:
         return 0
-    share = -(-remaining_pages // max(remaining_sources, 1))  # ceil division
-    return max(1, min(ceiling, share, remaining_pages))
+    return max(1, min(ceiling, _ceil_div(remaining_pages, remaining_sources)))
 
 
 def _n_pages(channel: SourceChannel, chunks: list[CorpusChunk]) -> int:
     """What ``max_pages_scraped`` counts: a web page is one page however many passages it gave."""
-    if channel is SourceChannel.WEB:
-        return len({c.source_url for c in chunks})
-    return len(chunks)
+    return len({c.source_url for c in chunks} if channel is SourceChannel.WEB else chunks)
 
 
 def _page_yield(tally: Counter[str]) -> str:
@@ -714,7 +716,7 @@ class _MediaQuota:
         return cls(
             goal=wanted + (_n_media(have) if extra is not None else 0),
             share=_ceil_div(wanted, len(media)),
-            pending=sum(1 for sid in pending_ids if sid in set(media)),
+            pending=len(set(pending_ids) & set(media)),
         )
 
     def next_share(self, have: list[CorpusChunk]) -> int:
@@ -724,16 +726,11 @@ class _MediaQuota:
 
 
 def _n_media(chunks: list[CorpusChunk]) -> int:
-    return sum(1 for c in chunks if c.source_channel is SourceChannel.MEDIA)
+    return sum(c.source_channel is SourceChannel.MEDIA for c in chunks)
 
 
 def _ceil_div(amount: int, parts: int) -> int:
     return -(-amount // max(parts, 1))
-
-
-def _storage_mb(store: CorpusStore, job_id: str) -> float:
-    size = getattr(store, "size_mb", None)
-    return size(job_id) if callable(size) else 0.0
 
 
 def _load_prior_chunks(manifest_path: Path, store: CorpusStore) -> list[CorpusChunk]:
@@ -747,15 +744,17 @@ def _load_prior_chunks(manifest_path: Path, store: CorpusStore) -> list[CorpusCh
         except json.JSONDecodeError as exc:
             # a torn/corrupt manifest means provenance is broken — surface it
             raise ValueError(f"corrupt {manifest_path.name} line {n}: {exc}") from exc
-        if row.get("kind") != "chunk":
-            continue
-        preview = ""
-        uri = row.get("content_uri", "")
-        is_media = row.get("source_channel") == SourceChannel.MEDIA.value
-        if uri and not is_media and store.exists(uri):  # an image has no text to preview
-            preview = store.get(uri).strip()[:280]
-        out.append(CorpusChunk.from_manifest_row(row, text_preview=preview))
+        if row.get("kind") == "chunk":
+            out.append(chunk_from_row(row, store))
     return out
+
+
+def chunk_from_row(row: dict, store: CorpusStore) -> CorpusChunk:
+    """A manifest row's chunk, with the start of its text; an image has none to preview."""
+    uri = row.get("content_uri", "")
+    has_text = uri and row.get("source_channel") != SourceChannel.MEDIA.value and store.exists(uri)
+    preview = store.get(uri).strip()[:PREVIEW_CHARS] if has_text else ""
+    return CorpusChunk.from_manifest_row(row, text_preview=preview)
 
 
 def _write_manifest(
@@ -776,16 +775,13 @@ def _write_summary(
     plan: FetchPlan,
     approved: FetchPlan,
 ) -> None:
-    by_channel: dict[str, int] = {}
-    for c in chunks:
-        by_channel[c.source_channel.value] = by_channel.get(c.source_channel.value, 0) + 1
     summary = {
         "job_id": spec.job_id or spec.name,
         "name": spec.name,
         "exit_reason": exit_reason,
         "metrics": metrics.to_dict(),
         "n_chunks": len(chunks),
-        "chunks_by_channel": by_channel,
+        "chunks_by_channel": Counter(c.source_channel.value for c in chunks),
         "n_synthesis_handoffs": len(handoffs),
         "n_aspects": len(plan.aspects),
         "discovered_sources": len(plan.sources),

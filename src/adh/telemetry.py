@@ -54,7 +54,7 @@ _current_recorder: ContextVar[TelemetryRecorder | None] = ContextVar(
 )
 
 
-def _utcnow_iso() -> str:
+def utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
@@ -142,7 +142,7 @@ class TelemetryRecorder:
                 "schema_version": TELEMETRY_SCHEMA_VERSION,
                 "sequence": self._state.sequence,
                 "event_id": uuid.uuid4().hex,
-                "timestamp": _utcnow_iso(),
+                "timestamp": utcnow_iso(),
                 "run_id": self.run_id,
                 "job_id": self.job_id,
                 "phase": phase,

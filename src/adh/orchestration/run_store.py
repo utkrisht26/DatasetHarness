@@ -24,13 +24,12 @@ import json
 import re
 import uuid
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
 
 from adh.contract import JobSpec
 from adh.discovery import FetchPlan
-from adh.telemetry import TelemetryRecorder, read_telemetry
+from adh.telemetry import TelemetryRecorder, read_telemetry, utcnow_iso
 
 from .state import atomic_write_text
 
@@ -122,10 +121,6 @@ class RunRecord:
             exit_reason=data.get("exit_reason"),
             error=data.get("error"),
         )
-
-
-def utcnow_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def new_record(run_id: str, job_id: str) -> RunRecord:
@@ -228,6 +223,11 @@ class RunStore:
     def get(self, run_id: str) -> RunRecord | None:
         return load_record(self.run_dir(run_id))
 
+    def _require(self, run_id: str) -> RunRecord:
+        if (record := self.get(run_id)) is None:
+            raise FileNotFoundError(f"no run record for {run_id!r} under {self.base_dir}")
+        return record
+
     def set_status(
         self,
         run_id: str,
@@ -236,9 +236,7 @@ class RunStore:
         exit_reason: str | None = None,
         error: str | None = None,
     ) -> RunRecord:
-        record = self.get(run_id)
-        if record is None:
-            raise FileNotFoundError(f"no run record for {run_id!r} under {self.base_dir}")
+        record = self._require(run_id)
         updated = replace(
             record,
             status=status,
@@ -254,14 +252,11 @@ class RunStore:
         return load_plan(self.run_dir(run_id))
 
     def telemetry(self, run_id: str) -> TelemetryRecorder:
-        record = self.get(run_id)
-        if record is None:
-            raise FileNotFoundError(f"no run record for {run_id!r} under {self.base_dir}")
-        return TelemetryRecorder(self.run_dir(run_id), run_id, job_id=record.job_id)
+        job_id = self._require(run_id).job_id
+        return TelemetryRecorder(self.run_dir(run_id), run_id, job_id=job_id)
 
     def load_events(self, run_id: str, *, after_sequence: int = 0, limit: int = 200) -> list[dict]:
-        if self.get(run_id) is None:
-            raise FileNotFoundError(f"no run record for {run_id!r} under {self.base_dir}")
+        self._require(run_id)
         return read_telemetry(self.run_dir(run_id), after_sequence=after_sequence, limit=limit)
 
     def list(self) -> list[RunRecord]:

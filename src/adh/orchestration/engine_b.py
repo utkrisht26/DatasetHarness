@@ -68,6 +68,7 @@ from adh.generation.models import make_candidate_id
 from adh.llm import ModelUnavailableError, Outage, TokenUsage, UsageTracker
 from adh.verification import JudgePanel, VerificationRouter, Verdict, build_judge
 
+from .engine_a import chunk_from_row
 from .limits import CircuitBreaker, RunMetrics
 from .run_store import load_plan
 from .state import atomic_write_text
@@ -151,7 +152,7 @@ def run_engine_b(
             p.unlink(missing_ok=True)
 
     # ---- record schema + Tier-1 verifier hook ----
-    schema, hook = _load_schema(spec, schema_base_dir)
+    schema = load_record_schema(spec.record_schema_ref, base_dir=schema_base_dir)
 
     # ---- Engine A outputs ----
     plan = load_plan(work)
@@ -162,7 +163,7 @@ def run_engine_b(
     generator = generator or build_generator(spec, usage=usage)
     judge = judge or build_judge(spec, usage=usage)
     router = VerificationRouter(
-        spec=spec, verifier_hook=hook, judge=judge, base_dir=schema_base_dir
+        spec=spec, verifier_hook=get_verifier_hook(schema), judge=judge, base_dir=schema_base_dir
     )
     novelty = NoveltyGate()
 
@@ -243,8 +244,7 @@ def run_engine_b(
         )
     elif state.left_open:
         notes.append(f"{state.left_open} seed(s) left for a later build: a model did not answer")
-    given_up = state.counters.get("given_up", 0)
-    if given_up:
+    if given_up := state.counters.get("given_up"):
         notes.append(f"{given_up} seed(s) given up: no answer in {MAX_UNANSWERED} builds")
     skipped = state.counters.get("skipped_grounding", 0)
     if skipped and media:
@@ -257,8 +257,7 @@ def run_engine_b(
             f"generator skipped {skipped}/{len(seeds)} seed(s): grounding not substantive "
             "(navigation, index or unrelated pages) — improve crawl quality to raise yield"
         )
-    exhausted = getattr(generator, "exhausted", 0)
-    if exhausted:
+    if exhausted := getattr(generator, "exhausted", 0):
         notes.append(
             f"generator exhausted {exhausted}/{len(seeds)} seed(s) across every configured "
             "tier — check provider health and ADH_GENERATOR_MODELS"
@@ -317,8 +316,7 @@ def run_engine_b(
         schema=schema,
         references=[Path(schema_base_dir or "", ref) for ref in spec.decontaminate_against],
     )
-    quality_md_path = dataset_dir / "quality_report.md"
-    quality_md_path.write_text(quality.to_markdown(), encoding="utf-8")
+    (dataset_dir / "quality_report.md").write_text(quality.to_markdown(), encoding="utf-8")
 
     _write_summary(
         summary_path,
@@ -401,10 +399,9 @@ def _generate_and_verify(
                 state,
                 f"target reached; generating only for thin aspect(s): {', '.join(thin)}",
             )
-        metrics = state.metrics
         trip = breaker.check(
-            metrics,
-            storage_mb=_storage_mb(store, seed.job_id),
+            state.metrics,
+            storage_mb=store.size_mb(seed.job_id),
             elapsed_seconds=clock_seconds() - start,
         )
         if trip is not None:
@@ -589,11 +586,8 @@ def _curate(kept, *, spec, schema, schema_base_dir, redactor=None, notes=None):
     survivors: list[tuple[Candidate, Verdict]] = []
     dead: list[dict] = []
     for cand, verdict in kept:
-        if redactor is None:
-            survivors.append((cand, verdict))
-            continue
-        input_entities = redactor.analyze(cand.input)
-        output_entities = redactor.analyze(cand.output)
+        input_entities = redactor.analyze(cand.input) if redactor else []
+        output_entities = redactor.analyze(cand.output) if redactor else []
         if not input_entities and not output_entities:
             survivors.append((cand, verdict))
             continue
@@ -623,7 +617,6 @@ def _curate(kept, *, spec, schema, schema_base_dir, redactor=None, notes=None):
 
     decon = Decontaminator.from_paths(spec.decontaminate_against, base_dir=schema_base_dir)
     media_modality = is_media_modality(spec.modality)
-    deduper = _job_deduper(spec)
     contaminated_flags = [
         decon.is_contaminated(c.output) or decon.is_contaminated(c.input) for c, _ in survivors
     ]
@@ -633,9 +626,8 @@ def _curate(kept, *, spec, schema, schema_base_dir, redactor=None, notes=None):
         assign_split(c.candidate_id, spec.splits, contaminated=flag)
         for (c, _), flag in zip(survivors, contaminated_flags)
     ]
-    assigns = deduper.cluster_per_split(
-        list(zip(split_of, [_dedup_text(c, media_modality) for c, _ in survivors]))
-    )
+    texts = [_dedup_text(c, media_modality) for c, _ in survivors]
+    assigns = _job_deduper(spec).cluster_per_split(list(zip(split_of, texts)))
 
     records: list[Record] = []
     accepted_aspects: list[str] = []
@@ -671,7 +663,6 @@ def load_corpus(work: Path, store: CorpusStore) -> tuple[list[CorpusChunk], list
         row = json.loads(line)
         kind = row.get("kind")
         if kind == "chunk":
-            preview = ""
             uri = row.get("content_uri", "")
             is_media = row.get("source_channel") == SourceChannel.MEDIA.value
             if uri and not (Path(uri).exists() if is_media else store.exists(uri)):
@@ -681,9 +672,7 @@ def load_corpus(work: Path, store: CorpusStore) -> tuple[list[CorpusChunk], list
                     f"the source file {uri} is gone, though {manifest} lists it; run from the "
                     "folder the run was started in, put the file back, or start over"
                 )
-            if uri and not is_media:
-                preview = store.get(uri).strip()[:280]
-            chunks.append(CorpusChunk.from_manifest_row(row, text_preview=preview))
+            chunks.append(chunk_from_row(row, store))
         elif kind == "handoff":
             handoffs.append(
                 SynthesisHandoff(
@@ -694,11 +683,6 @@ def load_corpus(work: Path, store: CorpusStore) -> tuple[list[CorpusChunk], list
                 )
             )
     return chunks, handoffs
-
-
-def _load_schema(spec, schema_base_dir) -> tuple[dict, dict | None]:
-    schema = load_record_schema(spec.record_schema_ref, base_dir=schema_base_dir)
-    return schema, get_verifier_hook(schema)
 
 
 # --------------------------------------------------------------------- durable state
@@ -800,9 +784,7 @@ def _write_dead_letter(path: Path, rows: list[dict]) -> None:
     if not rows:
         path.unlink(missing_ok=True)
         return
-    with path.open("w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(json.dumps(row) + "\n")
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
 
 # --------------------------------------------------------------------- small helpers
@@ -872,29 +854,28 @@ def _target_records(spec: JobSpec) -> int:
     return max(1, spec.target_size.tokens // 512)  # the contract requires one of the two
 
 
-def _storage_mb(store: CorpusStore, job_id: str) -> float:
-    size = getattr(store, "size_mb", None)
-    return size(job_id) if callable(size) else 0.0
+_COUNTED = (
+    "generated",
+    "generation_errors",
+    "skipped_grounding",
+    "dropped_novelty",
+    "dropped_quality",
+    "dropped_verifier",
+    "dropped_jury",
+)
 
 
 def _counts(state, *, records, duplicates, dead, coverage, pii, metrics) -> dict:
-    generated = state.counters.get("generated", 0)
+    seen = {name: state.counters.get(name, 0) for name in _COUNTED}
     accepted = len(records)
     return {
-        "generated": generated,
-        "generation_errors": state.counters.get("generation_errors", 0),
-        "skipped_grounding": state.counters.get("skipped_grounding", 0),
+        **seen,
         "accepted": accepted,
-        "accept_rate": (accepted / generated) if generated else 0.0,
-        "dropped_novelty": state.counters.get("dropped_novelty", 0),
-        "dropped_quality": state.counters.get("dropped_quality", 0),
-        "dropped_verifier": state.counters.get("dropped_verifier", 0),
-        "dropped_jury": state.counters.get("dropped_jury", 0),
+        "accept_rate": (accepted / seen["generated"]) if seen["generated"] else 0.0,
         "duplicates": duplicates,
         "dead_lettered": dead,
-        "pii_dropped": pii["pii_dropped"],
-        "pii_redacted": pii["pii_redacted"],
-        "contaminated": sum(1 for r in records if r.contamination_flag),
+        **pii,
+        "contaminated": sum(r.contamination_flag for r in records),
         "total_records": accepted,
         # OUTLINE §3.4 efficiency per accepted record; cost stays None unless a
         # provider surfaced spend (decision 4 — no self-maintained price table).
@@ -915,13 +896,12 @@ def _croissant_files(delivery: DeliveryResult, dataset_dir: Path) -> list[str]:
     flattened to a basename; anything outside the dataset dir falls back to its
     bare name.
     """
-    names = []
-    for f in delivery.files:
-        if f.is_relative_to(dataset_dir):
-            names.append(f.relative_to(dataset_dir).as_posix())
-        else:
-            names.append(f.name)
-    return sorted(set(names))
+    return sorted(
+        {
+            f.relative_to(dataset_dir).as_posix() if f.is_relative_to(dataset_dir) else f.name
+            for f in delivery.files
+        }
+    )
 
 
 def _quality_summary(q: DatasetQualityReport) -> dict:
@@ -949,8 +929,8 @@ def _write_summary(
     coverage,
     notes,
     *,
-    quality=None,
-    dataset_dir: Path | None = None,
+    quality: dict,
+    dataset_dir: Path,
 ) -> None:
     summary = {
         "job_id": spec.job_id or spec.name,
@@ -962,12 +942,10 @@ def _write_summary(
         "counts_by_split": delivery.counts_by_split,
         "coverage": coverage.to_dict(),
         "notes": notes,
+        "quality": quality,
+        "dataset_dir": str(dataset_dir),
+        "files": _dataset_files(dataset_dir),
     }
-    if quality is not None:
-        summary["quality"] = quality
-    if dataset_dir is not None:
-        summary["dataset_dir"] = str(dataset_dir)
-        summary["files"] = _dataset_files(dataset_dir)
     path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
 
@@ -977,8 +955,6 @@ def _dataset_files(dataset_dir: Path) -> list[dict]:
     Media layouts can hold thousands of clips, so each subfolder is one entry
     with its file count and total size instead of a line per asset.
     """
-    if not dataset_dir.is_dir():
-        return []
     out: list[dict] = []
     for entry in sorted(dataset_dir.iterdir(), key=lambda p: p.name):
         if entry.is_file():
