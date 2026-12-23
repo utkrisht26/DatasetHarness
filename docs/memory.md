@@ -97,12 +97,20 @@ text and for images with captions, and never ships filler.
   answers of a small test set and gemma3:4b four. On the fifth gemma quoted the claim itself, so
   the quote is looked up in the source, which makes five. Of the five faithful answers gemma kept
   all and qwen four.
+- **Sentences are looked up one by one before anything is graded** (`_unsupported`, `_found_in`).
+  Two records said that Frontinus "mandated" settling tanks; the source says that they were built.
+  While it graded whole answers, qwen3-vl:4b let three of four such errors pass, in 65 to 100 s
+  each. Given the answer's numbered sentences and nothing else, it stopped three of five in 15 to
+  20 s. Telling it to mind who did what changed nothing. "He implemented settling tanks" in the
+  middle of a long sentence still gets through, and so does a deed given to the author the source
+  quotes. The price is yield: of seven true answers it stopped two, both with some padding.
 - **Objections can be answered** (`_upheld`). Both judges also rejected true records, even while
-  quoting the sentence that proves the claim: at least four of ten rejections in one live run. The
-  last judge in `judge_config.models` now looks at each disputed statement alone, and a statement
-  stands if the words it quotes are in the source. As that judge qwen3-vl:4b let none of ten
-  invented statements through and cleared five of seven true ones. gemma3:4b let two of seven
-  through, so list the more careful judge last.
+  quoting the sentence that proves the claim. The last judge in `judge_config.models` therefore
+  looks at each disputed statement alone, and a statement stands if the words it quotes are in the
+  source. As that judge qwen3-vl:4b let none of ten invented statements through and cleared five
+  of seven true ones. gemma3:4b let two of seven through, so list the more careful judge last.
+- **Every judge has to have judged.** One whose reply is unusable twice stops the record; one that
+  cannot be asked leaves it for later. Before, the other one could approve a record alone.
 - **A question must belong in the dataset** (`LlmJuryPanel.off_topic`). A job on Roman aqueducts
   kept a correct record on Costa Rica. Telling the writer to pass over such material did nothing.
   The judges are now asked only that, about the question alone, in about 4 s each. On 18 questions

@@ -42,9 +42,9 @@ from adh.llm import (
 )
 from adh.llm.prompts import (
     JUDGE_DEFAULT_RUBRIC,
-    JUDGE_APPEAL,
     JUDGE_BELONGS,
     JUDGE_OWN_ANSWER,
+    JUDGE_SENTENCES,
     MAX_CHECKS,
     render_caption_check,
     render_judge_prompt,
@@ -57,8 +57,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_DIMENSIONS = ("helpfulness", "correctness", "clarity")
 DEFAULT_RUBRIC = JUDGE_DEFAULT_RUBRIC
 _WORD_RE = re.compile(r"[a-z0-9]+")
+# Not after "M." or "St.", and not where the text goes on in lower case or with a figure.
+_SENTENCE_END_RE = re.compile(
+    r"(?<=[.!?])(?<!\s[A-Z]\.)(?<!\s[A-Z][a-z]\.)\s+(?=[^\W\da-z_])|(?<=[。！？।])\s*|\n+"
+)
+_CODE_BLOCK_RE = re.compile(r"```.*?(?:```|$)", re.DOTALL)
 _THINK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _MAX_TOKENS = 700
+_MAX_SENTENCES = 8  # what a reply of that length can go through
+_MIN_SENTENCE = 15  # letters and digits; a heading is read with what follows it
 # Looking up what a judge quotes: words of four letters or more, most of them close together.
 _QUOTE_WORD_RE = re.compile(r"[^\W\d_]{4,}")
 _NO_QUOTE = "not in the source"  # what the prompts ask for where there is nothing to copy
@@ -75,6 +82,7 @@ ACCURACY_FLOOR = 4.0
 _OWN_ANSWER_TOKENS = 250
 _BELONGS_TOKENS = 80
 _CALL_ATTEMPTS = 3
+_REPLY_ATTEMPTS = 2
 _RETRY_BACKOFF_SECONDS = (1.0, 4.0)
 _sleep = time.sleep  # indirection so tests can fast-forward the backoff
 
@@ -193,6 +201,17 @@ class LlmJuryPanel:
         unaided = media_path is None and not reference and not source
         accuracy = not ACCURACY_DIMENSIONS.isdisjoint(dimensions)
         ask_first = unaided and accuracy
+        checked: str | None = None  # the judge that has checked each sentence with the source
+        if source and accuracy and media_path is None:
+            # Asked once, also when the grading is done twice.
+            false = {} if response_first else self._unsupported(output, source)
+            checked = self.models[-1] if false is not None else None
+            if false:
+                return PanelResult(
+                    scores={d: 0.0 for d in dimensions},
+                    models=(checked,),
+                    objections=tuple(f"{checked}: {why}" for why in false.values()),
+                )
         if media_path is not None:
             messages = _caption_messages(output, dimensions, media_path)
 
@@ -208,45 +227,27 @@ class LlmJuryPanel:
                 own_answer=self._own_answer(model_id, model, input) if ask_first else None,
                 response_first=response_first,
                 check_statements=accuracy,
+                sentences_checked=model_id == checked,
             )
             return _with_rules(rubric, prompt)
 
-        # What the judge writes before it scores, in the words of its prompt.
-        note = "errors" if media_path is not None else "checks" if accuracy else "reasoning"
+        def note_of(model_id: str) -> str:
+            """What the judge writes before it scores, in the words of its prompt."""
+            if media_path is not None:
+                return "errors"
+            return "checks" if accuracy and model_id != checked else "reasoning"
+
         per_dim: dict[str, list[float]] = {d: [] for d in dimensions}
         used: list[str] = []
         objections: list[str] = []
-        failure: Exception | None = None
         for model_id, model in self._judges.items():
-            try:
-                response = self._call(
-                    model_id,
-                    model,
-                    messages_for(model_id, model),
-                    schema=_verdict_schema(note, dimensions),
-                    max_tokens=_MAX_TOKENS,
-                )
-            except ModelUnavailableError:
-                # A record is not decided by whoever happened to be up: the panel exists
-                # because one model family alone is not trusted. It is judged later.
-                raise
-            except Exception as exc:  # noqa: BLE001 - a flaky judge drops out of the panel
-                logger.warning("judge %s dropped out of the panel: call failed: %s", model_id, exc)
-                if not is_refused_request(exc):
-                    failure = exc
-                continue
-            text = message_text(response)
-            reply = _parse_reply(text, dimensions)
-            # Marks for accuracy with no statement looked at are a failed reply as well.
-            if reply is None or (note == "checks" and not _checks(reply[1])):
-                logger.warning(
-                    "judge %s dropped out of the panel: reply had no JSON object with all of "
-                    "%s; reply head: %.200r",
-                    model_id,
-                    [*(["checks"] if note == "checks" else []), *dimensions],
-                    text[:200],
-                )
-                continue
+            note = note_of(model_id)
+            reply = self._grades(model_id, model, messages_for(model_id, model), note, dimensions)
+            if reply is None:
+                # The panel exists because one model family alone is not trusted, so the
+                # others cannot approve a record by themselves.
+                objections.append(f"{model_id} gave no usable verdict")
+                break
             scores, payload = reply
             used.append(model_id)
             for d in dimensions:
@@ -261,51 +262,102 @@ class LlmJuryPanel:
             )
             if objections:
                 break  # the record is out, whatever the others would say
-        if not used:
-            if failure is not None:  # nothing was judged, so nothing is rejected
-                raise ModelUnavailableError(f"no judge could be asked: {failure}") from failure
-            # whole panel answered unusably -> abstain low so the record is dropped
-            return PanelResult(scores={d: 0.0 for d in dimensions}, models=())
-        mean = {d: round(sum(v) / len(v), 3) for d, v in per_dim.items() if v}
+        mean = {d: round(sum(v) / len(v), 3) if v else 0.0 for d, v in per_dim.items()}
         return PanelResult(scores=mean, models=tuple(used), objections=tuple(objections))
 
-    def _upheld(self, disputed: dict[str, str], source: str) -> dict[str, str]:
-        """The objections that cannot be answered with words of the source.
+    def _grades(
+        self, model_id: str, model, messages: list, note: str, dimensions: tuple[str, ...]
+    ) -> tuple[dict[str, float], dict] | None:
+        """One judge's scores and whole reply; ``None`` when it says nothing usable, twice.
 
-        The last judge looks for them, also where the objection is its own: asked about one
-        statement at a time it is right more often than when it reads a whole answer. It is
-        always the last because judges differ. qwen3-vl:4b cleared none of ten invented
-        statements and five of seven true ones; gemma3:4b cleared two invented ones of seven.
+        A judge that cannot be asked at all raises: the record is then judged later.
+        """
+        for _ in range(_REPLY_ATTEMPTS):
+            try:
+                response = self._call(
+                    model_id,
+                    model,
+                    messages,
+                    schema=_verdict_schema(note, dimensions),
+                    max_tokens=_MAX_TOKENS,
+                )
+            except ModelUnavailableError:
+                raise
+            except Exception as exc:
+                if not is_refused_request(exc):
+                    raise ModelUnavailableError(f"{model_id} could not be asked: {exc}") from exc
+                logger.warning("judge %s refused to look at a record: %s", model_id, exc)
+                return None
+            text = message_text(response)
+            reply = _parse_reply(text, dimensions)
+            # Marks for accuracy with no statement looked at are a failed reply as well.
+            if reply is not None and (note != "checks" or _checks(reply[1])):
+                return reply
+            logger.warning(
+                "judge %s: reply had no JSON object with all of %s; reply head: %.200r",
+                model_id,
+                [*(["checks"] if note == "checks" else []), *dimensions],
+                text[:200],
+            )
+        return None
+
+    def _unsupported(self, output: str, source: str) -> dict[str, str] | None:
+        """Sentence -> objection, for those of ``output`` that the source does not say.
+
+        ``None`` if that was not found out; the judge then checks while it grades, as others do.
+        """
+        sentences = _sentences(output)
+        said = self._found_in(source, sentences) if sentences else None
+        if said is None:
+            return None
+        doubtful = {
+            s: f'"{s}" is not in the source' for n, s in enumerate(sentences) if n not in said
+        }
+        return self._upheld(doubtful, source) if doubtful else {}
+
+    def _upheld(self, disputed: dict[str, str], source: str) -> dict[str, str]:
+        """The objections that cannot be answered with words of the source."""
+        claims = list(disputed)
+        said = self._found_in(source, claims) or set()
+        if said:
+            found = [claims[n] for n in sorted(said)]
+            logger.info("%s finds in the source after all: %s", self.models[-1], found)
+        return {c: disputed[c] for n, c in enumerate(claims) if n not in said}
+
+    def _found_in(self, source: str, statements: list[str]) -> set[int] | None:
+        """The positions of the statements that the source makes; ``None`` without an answer.
+
+        The last judge looks for them, because judges differ. Asked about single statements,
+        qwen3-vl:4b let none of ten invented ones through and found five of seven true ones;
+        gemma3:4b let two invented ones of seven through.
         """
         from langchain_core.messages import HumanMessage
 
         model_id, model = list(self._judges.items())[-1]
-        claims = list(disputed)
-        prompt = JUDGE_APPEAL.format(
-            source=source, statements="\n".join(f"{n}. {c}" for n, c in enumerate(claims, 1))
+        prompt = JUDGE_SENTENCES.format(
+            source=source, statements="\n".join(f"{n}. {s}" for n, s in enumerate(statements, 1))
         )
         try:
             reply = self._call(
                 model_id,
                 model,
                 [HumanMessage(content=prompt)],
-                schema=_APPEAL_SCHEMA,
+                schema=_sentences_schema(len(statements)),
                 max_tokens=_MAX_TOKENS,
             )
         except ModelUnavailableError:
             raise
-        except Exception as exc:  # noqa: BLE001 - unanswered, so the objections stand
-            logger.warning("judge %s gave no second opinion: %s", model_id, exc)
-            return disputed
-        answered = set()
-        for check in _checks(_first_object(message_text(reply)) or {}):
+        except Exception as exc:  # noqa: BLE001 - unanswered
+            logger.warning("judge %s did not look up statements: %s", model_id, exc)
+            return None
+        checks = _checks(_first_object(message_text(reply)) or {})
+        found = set()
+        for check in checks:
             n = check.get("n")
-            if isinstance(n, int) and 0 < n <= len(claims) and _verdict(check) == "right":
-                if _backed_by(source, claims[n - 1], str(check.get("fact", ""))):
-                    answered.add(claims[n - 1])
-        if answered:
-            logger.info("%s finds in the source after all: %s", model_id, sorted(answered))
-        return {claim: why for claim, why in disputed.items() if claim not in answered}
+            if isinstance(n, int) and 0 < n <= len(statements) and _verdict(check) == "right":
+                if _backed_by(source, statements[n - 1], str(check.get("fact", ""))):
+                    found.add(n - 1)
+        return found if checks else None
 
     def off_topic(self, dataset: str, question: str) -> str | None:
         """Why ``question`` has no place in a dataset described as ``dataset``, if a judge says so.
@@ -411,28 +463,42 @@ _CHECKS_SCHEMA = {
 }
 
 
-_APPEAL_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "checks": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": MAX_CHECKS,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "n": {"type": "integer"},
-                    "fact": {"type": "string", "maxLength": 160},
-                    "verdict": {"type": "string", "enum": ["right", "wrong"]},
-                },
-                "required": ["n", "fact", "verdict"],
-                "additionalProperties": False,
-            },
-        }
-    },
-    "required": ["checks"],
-    "additionalProperties": False,
-}
+def _sentences_schema(n: int) -> dict:
+    """One check for each of ``n`` statements; none may be left out."""
+    check = {
+        "type": "object",
+        "properties": {
+            "n": {"type": "integer"},
+            "fact": {"type": "string", "maxLength": 160},
+            "verdict": {"type": "string", "enum": ["right", "wrong"]},
+        },
+        "required": ["n", "fact", "verdict"],
+        "additionalProperties": False,
+    }
+    return {
+        "type": "object",
+        "properties": {"checks": {"type": "array", "minItems": n, "maxItems": n, "items": check}},
+        "required": ["checks"],
+        "additionalProperties": False,
+    }
+
+
+def _sentences(text: str) -> list[str]:
+    """What ``text`` says, sentence by sentence and without its code blocks.
+
+    At most ``_MAX_SENTENCES``; the last one then holds the rest.
+    """
+    sentences: list[str] = []
+    short = ""
+    for part in _SENTENCE_END_RE.split(_CODE_BLOCK_RE.sub("\n", text)):
+        short = f"{short} {part.strip()}".strip()
+        if sum(c.isalnum() for c in short) >= _MIN_SENTENCE:
+            sentences.append(short)
+            short = ""
+    if short and sentences:
+        sentences[-1] += f" {short}"
+    head, rest = sentences[: _MAX_SENTENCES - 1], sentences[_MAX_SENTENCES - 1 :]
+    return [*head, " ".join(rest)] if rest else head
 
 
 def _checks(payload: dict) -> list[dict]:

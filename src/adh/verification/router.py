@@ -154,10 +154,10 @@ class VerificationRouter:
         except UnreadableMediaError as exc:
             return Verdict(False, STAGE_VERIFIER, str(exc), verifier_result=verifier_result)
         kept = bool(panel.models) and panel.overall >= min_score and not panel.objections
-        if not panel.models:
-            reason = "jury abstained (no judge produced a score)"
-        elif panel.objections:
+        if panel.objections:
             reason = "; ".join(panel.objections)
+        elif not panel.models:
+            reason = "jury abstained (no judge produced a score)"
         else:
             reason = f"jury overall {panel.overall} vs min {min_score}"
         return Verdict(

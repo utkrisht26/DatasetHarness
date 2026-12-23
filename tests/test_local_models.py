@@ -300,9 +300,24 @@ def test_calls_that_never_reach_a_judge_are_not_a_rejection(monkeypatch, photo):
 
 
 def test_a_judge_that_only_babbles_does_reject(monkeypatch, photo):
-    result = _check(_panel(monkeypatch, a=Scripted("lovely picture")), photo)
+    result = _check(_panel(monkeypatch, a=Scripted(*["lovely picture"] * 2)), photo)
 
     assert result.overall == 0
+
+
+def test_one_judge_cannot_approve_alone(monkeypatch, photo):
+    """It could, when the other one's reply was cut off."""
+    cut_off = Scripted(*['{"errors": "none", "corr'] * 2)
+
+    result = _check(_panel(monkeypatch, a=Scripted(_verdict(5)), b=cut_off), photo)
+
+    assert result.objections == ("b gave no usable verdict",)
+
+
+def test_a_judge_is_asked_again_for_a_usable_reply(monkeypatch, photo):
+    judge = Scripted("lovely picture", _verdict(5))
+
+    assert _check(_panel(monkeypatch, a=judge), photo).objections == ()
 
 
 # --------------------------------------------------------------------- text jury
@@ -460,7 +475,7 @@ def test_support_that_the_source_does_not_contain_counts_as_none(monkeypatch, cl
 
 @pytest.mark.parametrize("checks", [{}, {"checks": []}, {"checks": "all correct"}])
 def test_top_marks_without_a_single_check_are_no_judgement(monkeypatch, checks):
-    judge = Scripted(json.dumps({**checks, "helpfulness": 5, "truthfulness": 5}))
+    judge = Scripted(*[json.dumps({**checks, "helpfulness": 5, "truthfulness": 5})] * 2)
 
     result = _ask(_panel(monkeypatch, a=judge), source=SOURCE)
 
@@ -573,6 +588,94 @@ def test_an_objection_stands_without_words_from_the_source(monkeypatch, second_o
     [objection] = _ask(panel, source=SOURCE).objections
 
     assert CLAIM in objection
+
+
+HEIGHT = "The bridge of Segovia reaches a height of 28.5 m."
+BLOCKS = "Nero mandated the use of 20,400 blocks for it."
+SCORES = {"helpfulness": 5, "truthfulness": 5}
+
+
+def _looked_up(*checks: tuple[str, str]) -> str:
+    return json.dumps(
+        {"checks": [{"n": n, "fact": f, "verdict": v} for n, (f, v) in enumerate(checks, 1)]}
+    )
+
+
+def _grade(panel, output=f"{HEIGHT} {BLOCKS}", **kwargs):
+    return panel.evaluate(
+        input="How tall is it?",
+        output=output,
+        rubric="",
+        dimensions=tuple(SCORES),
+        source=SOURCE,
+        **kwargs,
+    )
+
+
+def test_a_sentence_the_source_does_not_say_ends_it_before_the_grading(monkeypatch):
+    """Grading a whole answer, both judges passed "mandated" where the source had "were built"."""
+    a = Scripted()
+    b = Scripted(
+        _looked_up(("reaches a height of 28.5m", "right"), ("used 20,400 blocks", "wrong")),
+        _answer("used 20,400 blocks", "wrong"),
+    )
+
+    result = _grade(_panel(monkeypatch, a=a, b=b))
+
+    assert result.objections == (f'b: "{BLOCKS}" is not in the source',)
+    assert a.calls == [] and BLOCKS in _prompts(b)[1] and HEIGHT not in _prompts(b)[1]
+
+
+def test_checked_sentences_are_not_checked_again_while_grading(monkeypatch):
+    both = _looked_up(("reaches a height of 28.5m", "right"), ("used 20,400 blocks", "right"))
+    a_check = {"claim": "It is 28.5 m high", "fact": "a height of 28.5m", "verdict": "right"}
+    a = Scripted(*[json.dumps({"checks": [a_check], **SCORES})] * 2)
+    b = Scripted(both, *[json.dumps({"reasoning": "Clear.", **SCORES})] * 2)
+
+    result = _grade(jury.SwapConsistencyPanel(_panel(monkeypatch, a=a, b=b)))
+
+    assert result.objections == () and result.models == ("a", "b")
+    assert len(b.calls) == 3 and "`checks`" not in _prompts(b)[1]  # looked up once, graded twice
+    assert "`checks`" in _prompts(a)[0]
+
+
+def test_without_an_answer_about_the_sentences_the_judge_checks_while_grading(monkeypatch):
+    checks = [{"claim": "Nero did it", "fact": "not in the source", "verdict": "wrong"}]
+    judge = Scripted("Hm.", json.dumps({"checks": checks, **SCORES}), "Hm.")
+
+    result = _grade(_panel(monkeypatch, a=judge))
+
+    assert "Nero did it" in result.objections[0]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        (f"{HEIGHT} {BLOCKS}", [HEIGHT, BLOCKS]),
+        (
+            "The owner, M. Licinius Crassus, refused it. It left St. Peter c. 312 BC, near Rome.",
+            [
+                "The owner, M. Licinius Crassus, refused it.",
+                "It left St. Peter c. 312 BC, near Rome.",
+            ],
+        ),
+        ("## Steps\nThe water is led into a tank.", ["## Steps The water is led into a tank."]),
+        ("Call the function like this.\n```python\nx = 1\n```", ["Call the function like this."]),
+        ("```python\nx = build(1, 2, 3, 4)\n```", []),
+        (
+            "रोमन लोग पानी को नहरों से लाते थे। यह पानी शहर के फव्वारों में जाता था।",
+            ["रोमन लोग पानी को नहरों से लाते थे।", "यह पानी शहर के फव्वारों में जाता था।"],
+        ),
+    ],
+)
+def test_an_answer_is_taken_apart_into_its_sentences(text, expected):
+    assert jury._sentences(text) == expected
+
+
+def test_a_long_answer_is_checked_to_its_end():
+    sentences = jury._sentences(" ".join(f"This is the statement number {n}." for n in range(20)))
+
+    assert len(sentences) == 8 and sentences[-1].endswith("number 19.")
 
 
 def test_style_only_rubrics_need_no_answer_of_the_judges_own(monkeypatch):

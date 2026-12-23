@@ -112,7 +112,7 @@ def test_parse_scores_missing_dimension_is_a_failed_vote():
     assert _parse_reply("no json here", ("a",)) is None
 
 
-def test_live_panel_sends_base_rules_and_logs_dropouts(monkeypatch, caplog):
+def test_live_panel_sends_base_rules_and_does_without_no_judge(monkeypatch, caplog):
     import adh.llm
     from adh.verification.jury import LlmJuryPanel
 
@@ -134,7 +134,6 @@ def test_live_panel_sends_base_rules_and_logs_dropouts(monkeypatch, caplog):
     replies = {
         "good:m": FakeModel('{"errors": "none", "a": 4}'),
         "bad:m": FakeModel('{"b": 5}'),
-        "err:m": FakeModel(RuntimeError("429")),
     }
     monkeypatch.setattr(adh.llm, "build_chat_model", lambda mid, **kw: replies[mid])
     panel = LlmJuryPanel(models=tuple(replies))
@@ -144,5 +143,5 @@ def test_live_panel_sends_base_rules_and_logs_dropouts(monkeypatch, caplog):
     assert result.scores == {"a": 4.0}
     system = replies["good:m"].seen[0].content
     assert system.startswith(lib.JUDGE_SYSTEM) and system.endswith("- **a** — x")
-    dropped = " ".join(r.getMessage() for r in caplog.records)
-    assert "bad:m dropped out" in dropped and "err:m dropped out" in dropped
+    assert result.objections == ("bad:m gave no usable verdict",)
+    assert "judge bad:m: reply had no JSON object" in caplog.text

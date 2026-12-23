@@ -113,11 +113,12 @@ JUDGE_CHECK_SOURCE = (
     '{{"checks": [{{"claim": "...", "fact": "...", "verdict": "right"}}], {keys}}}.'
 )
 
-# A second look at nothing but the statements a judge disputes. Placeholders: {source},
-# {statements}. Both 4B judges have called a statement wrong and quoted the very sentence that
-# proves it. Such objections cost good records, so they can be answered, but only with words that
-# the jury finds in the source.
-JUDGE_APPEAL = (
+# Sentences of a response, numbered, and nothing else to do. Placeholders: {source},
+# {statements}. It is asked twice. First about every sentence: the same model that let "Frontinus
+# mandated the construction of settling tanks" pass while it graded (the source says that they
+# were built) stopped it here, in a third of the time. Then about what a judge disputes, because
+# both 4B judges have called a statement wrong and quoted the very sentence that proves it.
+JUDGE_SENTENCES = (
     "<source>\n{source}\n</source>\n\n"
     "Does the SOURCE say what these statements say? Other words for the same thing are fine. A "
     "name, figure, date or cause that the SOURCE does not give is not.\n{statements}\n\n"
@@ -168,6 +169,7 @@ def render_judge_prompt(
     source: str | None = None,
     own_answer: str | None = None,
     check_statements: bool = False,
+    sentences_checked: bool = False,
 ) -> str:
     keys = ", ".join(f'"{d}": <0-5>' for d in dimensions)
     evidence = "".join(
@@ -181,7 +183,7 @@ def render_judge_prompt(
     )
     template = JUDGE_USER_RESPONSE_FIRST if response_first else JUDGE_USER
     reply = JUDGE_REASON
-    if check_statements:
+    if check_statements and not sentences_checked:
         reply = JUDGE_CHECK_SOURCE if source else JUDGE_CHECK_STATEMENTS
     return template.format(
         input=input, output=output, evidence=evidence, reply=reply.format(keys=keys)
