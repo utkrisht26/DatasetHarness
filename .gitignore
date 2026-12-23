@@ -86,3 +86,6 @@ Thumbs.db
 .gstack/
 docs/design/
 runs/*
+
+# Working copies of Claude Code sub-agents
+.claude/worktrees/
