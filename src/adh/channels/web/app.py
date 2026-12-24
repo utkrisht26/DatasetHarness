@@ -36,7 +36,7 @@ from adh.llm import DEFAULT_CHAT_MODEL, UsageTracker
 from adh.orchestration.saturation import SaturationTracker
 
 from .browser_setup import summarize_error
-from .channel import Crawl4AIContentFetcher, FetchedPage
+from .channel import Crawl4AIContentFetcher, FetchedPage, _response_to_page
 from .internal.contracts import CrawlRequest, CrawlResponse
 from .internal.policy import assemble_policy
 from .internal.relevance import (
@@ -227,7 +227,10 @@ class CrawlServiceApp:
             tracker = SaturationTracker() if req.saturation else None
 
             def on_result(resp: CrawlResponse) -> bool:
+                # Called once per kept page: publish it now so the job view shows kept
+                # pages while the crawl runs, not only after it finishes.
                 with record._lock:
+                    record.pages.append(_response_to_page(resp))
                     if record.cancelled:
                         return False
                 if tracker is None:
