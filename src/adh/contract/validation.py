@@ -59,6 +59,20 @@ class RecordValidationError(ValueError):
         self.cause = cause
 
 
+def spec_base_dir(spec_path: str | Path, spec: JobSpec) -> Path:
+    """The directory a spec's relative paths start from.
+
+    That is the nearest folder above the spec file in which ``record_schema_ref`` exists,
+    then the current folder. A spec can then live next to ``schemas/``, in ``examples/``
+    below it, or deeper.
+    """
+    here = Path(spec_path).resolve().parent
+    for folder in (here, *here.parents, Path.cwd()):
+        if (folder / spec.record_schema_ref).is_file():
+            return folder
+    return here.parent
+
+
 def load_record_schema(record_schema_ref: str, *, base_dir: Path | None = None) -> dict:
     """Load and parse the JSON Schema referenced by ``record_schema_ref``."""
     path = Path(record_schema_ref)

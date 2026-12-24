@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
@@ -146,6 +147,18 @@ def resolve_redactor(
     return PresidioRedactor(entities=get_settings().pii_entities or None)
 
 
+@lru_cache(maxsize=1)
+def _analyzer_engine():
+    """Presidio's analyzer, once per process.
+
+    It loads a spaCy model of several hundred MB, and a job that is topped up builds its
+    dataset more than once.
+    """
+    from presidio_analyzer import AnalyzerEngine
+
+    return AnalyzerEngine()
+
+
 class PresidioRedactor:
     """:class:`PIIRedactor` over presidio-analyzer NER + marker redaction.
 
@@ -159,9 +172,7 @@ class PresidioRedactor:
         self, entities: list[str] | tuple[str, ...] | None = None, score_threshold: float = 0.5
     ) -> None:
         _import_presidio()
-        from presidio_analyzer import AnalyzerEngine
-
-        self._analyzer = AnalyzerEngine()
+        self._analyzer = _analyzer_engine()
         self._entities = tuple(entities) if entities else DEFAULT_PII_ENTITIES
         unknown = sorted(set(self._entities) - set(self._analyzer.get_supported_entities()))
         if unknown:

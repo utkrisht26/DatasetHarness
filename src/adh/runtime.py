@@ -2,10 +2,10 @@
 
 One place answers "what does this machine actually have?" — the optional extras
 (Tavily meta-search, HF dataset registry, Crawl4AI web channel), provider keys
-from the environment, and the deepagents discovery stack. ``adh run`` and
-``POST /api/runs`` compose these same helpers, so both entrypoints behave
-identically: deep discovery over live ports when configured, deterministic
-heuristic fallbacks otherwise, and every LLM call metered into the run's
+from the environment, and the discovery stack. ``adh run`` and ``POST /api/runs``
+compose these same helpers, so both entrypoints behave identically: model-planned
+discovery over live ports when a discovery model is configured, the deterministic
+heuristic when it is turned off, and every LLM call metered into the run's
 :class:`UsageTracker`.
 """
 
@@ -13,41 +13,79 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Callable
+from collections.abc import Callable, Collection
+from typing import TYPE_CHECKING
 
 from adh.settings import get_settings
+
+if TYPE_CHECKING:
+    from adh.contract import JobSpec, SourceChannel
 
 logger = logging.getLogger(__name__)
 
 
-def live_ports() -> tuple:
-    """Best live search/registry ports available; in-memory stubs otherwise.
+def channels_for(spec: JobSpec) -> frozenset[SourceChannel]:
+    """The channels a job can use, so that nothing is set up, or reported missing, for others."""
+    from adh.contract import SourceChannel, is_media_modality
 
-    Web meta-search selects the Tavily adapter when ``TAVILY_API_KEY`` is set
-    (and the ``search`` extra is installed); the in-memory stub remains the
-    offline default so discovery never hard-fails for want of a key.
+    media = {SourceChannel.MEDIA} if is_media_modality(spec.modality) else set()
+    return frozenset(spec.discovery.channels) | media
+
+
+def live_ports(wanted: Collection[SourceChannel] | None = None) -> tuple:
+    """Live search and dataset-registry ports; an in-memory registry stub without its extra,
+    or when ``wanted`` leaves out existing datasets."""
+    from adh.contract import SourceChannel
+    from adh.search import InMemoryDatasetRegistry
+
+    use_registry = wanted is None or SourceChannel.DATASETS in wanted
+    return _live_search(), (_live_registry() if use_registry else None) or InMemoryDatasetRegistry()
+
+
+def _live_search():
+    """Web search with whatever this host has.
+
+    A general search engine the user configured is used alone: Tavily (``TAVILY_API_KEY``)
+    and/or their own SearXNG (``ADH_SEARXNG_URL``). Without one, web search still works
+    with no account, over Wikipedia and Hacker News.
     """
-    from adh.search import InMemoryDatasetRegistry, InMemorySearchProvider
+    from adh.search import (
+        HackerNewsSearch,
+        SearxngSearch,
+        WebSearch,
+        WikipediaSearch,
+    )
 
-    tavily_key = get_settings().tavily_api_key_value
-    if tavily_key:
+    settings = get_settings()
+    engines: list = []
+    if settings.tavily_api_key_value:
         try:
             from adh.search.tavily_provider import TavilySearchProvider
 
-            search = TavilySearchProvider(api_key=tavily_key)
+            engines.append(TavilySearchProvider(api_key=settings.tavily_api_key_value))
         except Exception as exc:  # pragma: no cover - needs the search extra
-            logger.warning("Tavily search unavailable (%s); using in-memory stub", exc)
-            search = InMemorySearchProvider()
-    else:
-        search = InMemorySearchProvider()
-    try:
-        from adh.search.hf_registry import HfDatasetRegistry
+            logger.warning("Tavily search unavailable (%s); searching without a key", exc)
+    if settings.searxng_url:
+        engines.append(SearxngSearch(settings.searxng_url))
+    engines = engines or [WikipediaSearch(), HackerNewsSearch()]
+    return engines[0] if len(engines) == 1 else WebSearch(engines)
 
-        registry = HfDatasetRegistry()
-    except Exception as exc:  # pragma: no cover - needs the datasets extra
-        logger.warning("HF dataset registry unavailable (%s); using in-memory stub", exc)
-        registry = InMemoryDatasetRegistry()
-    return search, registry
+
+def _live_registry():
+    """The Hugging Face Hub, or ``None`` when a dataset found there could not be loaded.
+
+    Loading takes the ``datasets`` library. Finding datasets without it is worse than not
+    looking: the plan would count a topic as covered and acquisition would fail on it.
+    """
+    missing = [name for name in ("huggingface_hub", "datasets") if not _find_module(name)]
+    if missing:
+        logger.warning(
+            "existing datasets are not searched: %s not installed", " and ".join(missing)
+        )
+        return None
+    from adh.search.hf_registry import HfDatasetRegistry
+
+    return HfDatasetRegistry()
 
 
 def _find_module(name: str) -> bool:
@@ -63,12 +101,41 @@ def _find_module(name: str) -> bool:
 def _live_media_providers() -> tuple[list, list[str]]:
     """Every media backend this host can serve, in composite priority order.
 
-    Openverse (keyless) → Pexels (``PEXELS_API_KEY``) → direct-web harvest over
-    the live search port → yt-dlp (``webvideo`` extra). Each absence becomes a
-    loud gap entry, never an exception: a partial stack beats none.
+    Open Images (keyless, no quota, labels checked by people) → Internet Archive (keyless
+    video) → Wikimedia Commons (keyless, but turns shared addresses away much of the time) →
+    Openverse (keyless, tiny quota) → Pexels (``PEXELS_API_KEY``) → direct-web harvest over
+    the live search port → yt-dlp (``webvideo`` extra) → Open Images again, now accepting
+    partial matches. Each absence becomes a loud gap entry, never an exception: a partial
+    stack beats none.
     """
     providers: list = []
     gaps: list[str] = []
+    last_resort: list = []
+    try:
+        from adh.channels.media.openimages import OpenImagesProvider
+
+        if not _find_module("httpx"):
+            raise ImportError("install the media extra (`uv sync --extra media`)")
+        providers.append(OpenImagesProvider())
+        last_resort.append(OpenImagesProvider(loose=True))
+    except Exception as exc:
+        gaps.append(f"media/open-images unavailable: {exc}")
+    try:
+        from adh.channels.media.internet_archive import InternetArchiveProvider
+
+        if not _find_module("httpx"):
+            raise ImportError("install the media extra (`uv sync --extra media`)")
+        providers.append(InternetArchiveProvider())
+    except Exception as exc:
+        gaps.append(f"media/internet-archive unavailable: {exc}")
+    try:
+        from adh.channels.media.commons import CommonsMediaProvider
+
+        if not _find_module("httpx"):
+            raise ImportError("install the media extra (`uv sync --extra media`)")
+        providers.append(CommonsMediaProvider())
+    except Exception as exc:
+        gaps.append(f"media/commons unavailable: {exc}")
     try:
         from adh.channels.media.openverse import OpenverseImageProvider
 
@@ -85,8 +152,9 @@ def _live_media_providers() -> tuple[list, list[str]]:
         from adh.channels.media.direct_web import DirectWebMediaProvider
         from adh.net.httpfetch import PoliteFetcher
 
-        search, _registry = live_ports()
-        providers.append(DirectWebMediaProvider(search_provider=search, fetcher=PoliteFetcher()))
+        providers.append(
+            DirectWebMediaProvider(search_provider=_live_search(), fetcher=PoliteFetcher())
+        )
     except Exception as exc:
         gaps.append(f"media/direct-web unavailable: {exc}")
     try:
@@ -97,20 +165,36 @@ def _live_media_providers() -> tuple[list, list[str]]:
         providers.append(YtDlpMediaProvider())
     except Exception as exc:
         gaps.append(f"media/yt-dlp unavailable: {exc}")
-    return providers, gaps
+    return [*providers, *last_resort], gaps
+
+
+def live_media_provider():
+    """All media backends as one provider, or ``None`` when there is none."""
+    from adh.channels.media import CompositeMediaProvider
+
+    providers, _gaps = _live_media_providers()
+    return CompositeMediaProvider(providers) if providers else None
 
 
 # Followed-page gates for live crawls, calibrated on live run rust-async-50 (pages
 # the generator skipped as non-substantive vs pages that produced records, judged
 # against the aspect's topic + keywords): BM25 >= 0.35 plus >= 200 tokens kept 11/11
-# productive followed pages and dropped 50/60 skipped ones. Seeds are always kept.
+# productive followed pages and dropped 50/60 skipped ones. Seeds are not judged off topic.
 LIVE_CONTENT_THRESHOLD = 0.35
 LIVE_MIN_CONTENT_TOKENS = 200
+LIVE_FETCH_HEADROOM = 3  # pages loaded per page wanted, at most
 
 
 def _live_web_fetcher():
     from adh.channels.web import Crawl4AIContentFetcher
+    from adh.channels.web.internal.service import ServiceConfig
 
+    steering = {
+        "config": ServiceConfig(http_first=True, host_interval_s=0.5),
+        "min_content_tokens": LIVE_MIN_CONTENT_TOKENS,
+        "topic_links_first": True,
+        "fetch_headroom": LIVE_FETCH_HEADROOM,
+    }
     try:
         import rank_bm25  # noqa: F401 - the BM25 judge's backend (the `web` extra)
     except ImportError:
@@ -118,33 +202,54 @@ def _live_web_fetcher():
             "[adh] rank_bm25 missing: followed pages are not relevance-judged",
             file=sys.stderr,
         )
-        return Crawl4AIContentFetcher(min_content_tokens=LIVE_MIN_CONTENT_TOKENS)
+        return Crawl4AIContentFetcher(**steering)
     from adh.channels.web.internal.relevance import Bm25RelevanceJudge
 
     return Crawl4AIContentFetcher(
-        judge=Bm25RelevanceJudge(),
-        content_threshold=LIVE_CONTENT_THRESHOLD,
-        min_content_tokens=LIVE_MIN_CONTENT_TOKENS,
+        judge=Bm25RelevanceJudge(), content_threshold=LIVE_CONTENT_THRESHOLD, **steering
     )
 
 
-def live_channels() -> dict:
-    """Wire real acquisition channels when their extras are importable."""
+def live_channels(wanted: Collection[SourceChannel] | None = None) -> dict:
+    """Wire real acquisition channels when their extras are importable; only ``wanted`` ones."""
     from adh.contract import SourceChannel
 
     channels: dict = {}
+    wanted = frozenset(SourceChannel) if wanted is None else frozenset(wanted)
+    if SourceChannel.WEB in wanted:
+        _wire_web(channels)
+    if SourceChannel.DATASETS in wanted:
+        _wire_datasets(channels)
+    if SourceChannel.MEDIA in wanted:
+        _wire_media(channels)
+    return channels
+
+
+def _wire_web(channels: dict) -> None:
+    from adh.contract import SourceChannel
+
     try:
         from adh.channels import WebChannel
 
         channels[SourceChannel.WEB] = WebChannel(fetcher=_live_web_fetcher())
     except Exception as exc:  # pragma: no cover - needs the web extra
         print(f"[adh] web channel unavailable: {exc}", file=sys.stderr)
+
+
+def _wire_datasets(channels: dict) -> None:
+    from adh.contract import SourceChannel
+
     try:
         from adh.channels import DatasetsChannel, HfDatasetLoader
 
         channels[SourceChannel.DATASETS] = DatasetsChannel(loader=HfDatasetLoader())
     except Exception as exc:  # pragma: no cover - needs the datasets extra
         print(f"[adh] datasets channel unavailable: {exc}", file=sys.stderr)
+
+
+def _wire_media(channels: dict) -> None:
+    from adh.contract import SourceChannel
+
     try:
         # Media-agnostic by construction: whatever backends this host has compose
         # into ONE provider behind the MEDIA channel (open-web included).
@@ -161,33 +266,64 @@ def live_channels() -> dict:
         # Loud, not fatal: media jobs degrade to a coverage-gap note rather than
         # a text-about-media crawl.
         print(f"[adh] media channel unavailable: {exc}", file=sys.stderr)
-    return channels
 
 
-def live_agent_factory(discovery_model: str | None) -> Callable:
-    """Deep discovery over live ports when configured; heuristic otherwise.
+# How a planner's judgement is used. A topic per two target records, from two to six: with
+# more records to a topic, a small model starts repeating itself. Stop
+# searching a topic at four pages the model calls good; and reuse a dataset only on a "good",
+# because a "maybe" would stop the search for pages on that topic.
+PLANNED_DISCOVERY = {
+    "records_per_aspect": 2,
+    "enough_sources": 4,
+    "dataset_shape_threshold": 0.6,
+}
 
-    The returned factory receives the run's :class:`UsageTracker` so every
-    deepagents model call is metered into that run's metrics (decision 4).
-    ``discovery_model=None`` selects the heuristic agent outright.
+
+def live_agent_factory(
+    discovery_model: str | None, *, channels: Collection[SourceChannel] | None = None
+) -> Callable:
+    """Discovery over live ports, planned by ``discovery_model``; heuristic without one.
+
+    The model plans and judges in a handful of calls (:class:`ModelPlanner`).
+    ``ADH_DISCOVERY_AGENT=deep`` hands the whole search to a deepagents loop instead, with
+    the planner as its safety net. Neither falls back to the heuristic: a model that is
+    configured but cannot be used is an outage, and is raised as one.
+
+    The returned factory receives the run's :class:`UsageTracker` so every model call is
+    metered into that run's metrics (decision 4). ``channels`` are the ones the job uses,
+    all of them when it is not known yet.
     """
+    from adh.contract import SourceChannel
     from adh.discovery import (
         DeepAgentDiscoveryAgent,
+        DiscoveryConfig,
         FallbackDiscoveryAgent,
+        ModelPlanner,
         SourceDiscoveryAgent,
     )
 
-    search, registry = live_ports()
+    search, registry = live_ports(channels)
+    use_media = channels is None or SourceChannel.MEDIA in channels
 
     def factory(usage):
-        heuristic = SourceDiscoveryAgent(search=search, registry=registry)
+        media = live_media_provider() if use_media else None
         if discovery_model is None:
-            return heuristic
+            return SourceDiscoveryAgent(search=search, registry=registry, media_provider=media)
+        planned = SourceDiscoveryAgent(
+            llm=ModelPlanner(discovery_model, usage=usage),
+            search=search,
+            registry=registry,
+            media_provider=media,
+            config=DiscoveryConfig(**PLANNED_DISCOVERY),
+        )
+        if get_settings().discovery_agent != "deep":
+            return planned
         return FallbackDiscoveryAgent(
             primary=DeepAgentDiscoveryAgent(
                 model=discovery_model, search=search, registry=registry, usage=usage
             ),
-            fallback=heuristic,
+            fallback=planned,
+            fallback_name="planner",
         )
 
     return factory

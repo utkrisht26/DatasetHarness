@@ -246,6 +246,32 @@ def test_engine_a_resume_skips_completed(minimal_spec_dict, tmp_path):
     assert second.exit_reason == "completed"
 
 
+def test_pages_read_before_a_kill_still_count(minimal_spec_dict, tmp_path):
+    """Kept in memory until the end, they were free again after every interruption."""
+
+    class KilledAtTheSecond:
+        served = 0
+
+        def __init__(self, channel):
+            self.channel = channel
+
+        def fetch(self, source, ctx):
+            if type(self).served:
+                raise KeyboardInterrupt
+            chunks = self.channel.fetch(source, ctx)
+            type(self).served = len(chunks)
+            return chunks
+
+    channels = {name: KilledAtTheSecond(channel) for name, channel in _mixed_channels().items()}
+    spec = _mixed_spec(minimal_spec_dict)
+
+    with pytest.raises(KeyboardInterrupt):
+        run_engine_a(spec, work_dir=tmp_path, agent=_mixed_agent(), channels=channels)
+
+    assert KilledAtTheSecond.served > 0
+    assert load_state(tmp_path, spec.name).metrics.pages_scraped == KilledAtTheSecond.served
+
+
 def test_engine_a_page_budget_is_shared_fairly_across_sources(minimal_spec_dict, tmp_path):
     # Live run rust-async-live-small: the first approved source deep-crawled 50 pages
     # (max_items_per_source) against max_pages_scraped=30 — overshooting the cap and

@@ -34,6 +34,8 @@ _MAX_SNIPPET_CHARS = 400
 class TavilySearchProvider:
     """Live meta-search over the Tavily API behind the ``SearchProvider`` port."""
 
+    name = "Tavily"
+
     def __init__(
         self,
         api_key: str | None = None,

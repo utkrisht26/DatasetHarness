@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -58,6 +60,61 @@ def _seed_corpus(spec, work) -> None:
     run_engine_a(spec, work_dir=work, agent=agent, channels=channels)
 
 
+def test_a_question_asked_before_in_other_words_is_not_kept(minimal_spec_dict, tmp_path):
+    """Two of six live records asked how the deposits of one aqueduct were removed."""
+
+    class Judge(HeuristicJudge):
+        compared: list = []
+
+        def repeats(self, question, earlier):
+            self.compared.append((question, earlier))
+            return f'asks the same as "{earlier[0]}"' if "again" in question else None
+
+    class Writer(HeuristicGenerator):
+        written = repeated = 0
+
+        def generate(self, seed, **kwargs):
+            self.written += 1
+            word = f"number{self.written}"
+            if seed.avoid and not self.repeated:
+                word, self.repeated = "again", 1
+            return [
+                replace(c, input=f"{word}: {c.input}", output=f"{c.output} {word}")
+                for c in super().generate(seed, **kwargs)
+            ]
+
+    spec = _spec(minimal_spec_dict, target_size={"records": 8})
+    _seed_corpus(spec, tmp_path)
+
+    result = _run_b(spec, tmp_path, judge=Judge(), generator=Writer())
+
+    assert result.n_records >= 8
+    assert not [r for r in result.records if r.input.startswith("again")]
+    question, earlier = Judge.compared[0]  # nothing before it had a record to be compared with
+    assert question.startswith("again") and all(e.startswith("number") for e in earlier)
+
+
+def test_a_shortened_answer_is_the_one_that_is_delivered(minimal_spec_dict, tmp_path):
+    class Judge(HeuristicJudge):
+        def evaluate(self, *, output, **kwargs):
+            result = super().evaluate(output=output, **kwargs)
+            return replace(result, shortened=output.removesuffix(" It was grand."))
+
+    class Writer(HeuristicGenerator):
+        def generate(self, seed, **kwargs):
+            written = super().generate(seed, **kwargs)
+            return [replace(c, output=f"{c.output} It was grand.") for c in written]
+
+    spec = _spec(minimal_spec_dict, target_size={"records": 3})
+    _seed_corpus(spec, tmp_path)
+
+    first = _run_b(spec, tmp_path, judge=Judge(), generator=Writer())
+    again = _run_b(spec, tmp_path, judge=Judge(), generator=Writer())  # read back from disk
+
+    for result in (first, again):
+        assert result.records and not [r for r in result.records if "grand" in r.output]
+
+
 # --------------------------------------------------------------------- tier 2 (soft, heuristic jury)
 def test_engine_b_end_to_end_soft(minimal_spec_dict, tmp_path):
     spec = _spec(minimal_spec_dict, target_size={"records": 12})
@@ -88,6 +145,20 @@ def test_engine_b_records_are_deduplicated(minimal_spec_dict, tmp_path):
     # shipped records are representatives: no two share a cluster, none flagged duplicate
     assert len(cluster_ids) == len(set(cluster_ids))
     assert all(r.is_duplicate is False for r in result.records)
+
+
+def test_nothing_is_written_when_the_source_text_is_missing(
+    minimal_spec_dict, tmp_path, monkeypatch
+):
+    """The records were made up without it, and still named the page as their source."""
+    spec = _spec(minimal_spec_dict, target_size={"records": 4})
+    monkeypatch.chdir(tmp_path)
+    _seed_corpus(spec, "run")  # a relative path, as in `--work-dir run`
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+
+    with pytest.raises(FileNotFoundError, match="the source file .* is gone"):
+        _run_b(spec, tmp_path / "run", schema_base_dir=Path(__file__).parent.parent)
 
 
 # --------------------------------------------------------------------- tier 1 (hard, real verifier)

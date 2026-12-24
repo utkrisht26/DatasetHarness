@@ -1,0 +1,53 @@
+{
+  "spec": "examples/rust_async_macros.yaml",
+  "overrides": {
+    "target_size": {
+      "records": 10
+    },
+    "limits": {
+      "max_pages_scraped": 60
+    },
+    "name": "roman-aqueducts",
+    "description": "Q/A pairs on how Roman aqueducts were surveyed, built and maintained.",
+    "allowed_licenses": [
+      "CC-BY-SA-4.0",
+      "CC-BY-4.0",
+      "CC0-1.0"
+    ],
+    "output_license": "CC-BY-SA-4.0"
+  },
+  "markers": "aqueduct|channel|conduit|siphon|gradient",
+  "plan": {
+    "subject": "Roman aqueducts",
+    "aspects": [
+      {
+        "topic": "surveying and gradient",
+        "keyword": "gradient",
+        "query": "aqueduct surveying instruments",
+        "question": "How did Roman engineers keep an aqueduct's gradient?"
+      },
+      {
+        "topic": "construction of channels and bridges",
+        "keyword": "arcade",
+        "query": "aqueduct construction techniques",
+        "question": "How were aqueduct bridges built?"
+      },
+      {
+        "topic": "maintenance and water supply",
+        "keyword": "curator",
+        "query": "aqueduct maintenance Frontinus",
+        "question": "Who maintained the aqueducts of Rome?"
+      }
+    ]
+  },
+  "good": [
+    "wiki/Pont_du_Gard",
+    "wiki/Aqueduct_(water_supply)",
+    "wiki/Eifel_Aqueduct",
+    "wiki/Aqueduct_of_Segovia",
+    "wiki/Ancient_Roman_engineering",
+    "wiki/Roman_aqueduct",
+    "wiki/Chorobates",
+    "s41598-023-38655-z"
+  ]
+}

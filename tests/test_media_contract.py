@@ -235,12 +235,26 @@ def test_hf_layout_matches_mediaref_path_convention(tmp_path):
     result = hf_layout([_record()], out, tmp_path / "media_staging")
 
     expected = out / "media" / f"{SHA}.mp4"
-    assert result.files == (expected,)
+    assert result.files == (expected, out / "media" / "metadata.jsonl")
     assert result.paths_by_sha == {SHA: f"media/{SHA}.mp4"}
     assert expected.exists()
     assert expected.read_bytes() == CLIP_BYTES
     assert expected.relative_to(out).as_posix() == _record().media.path  # type: ignore[union-attr]
     assert staged.exists()  # staging untouched
+
+
+def test_hf_layout_finds_a_file_whose_link_named_another_format(tmp_path):
+    """A picture served as ``photo.jpeg`` is staged as .jpeg while its record says jpg."""
+    staged = tmp_path / "media_staging" / "job" / f"{SHA}.jpeg"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(CLIP_BYTES)
+    staged.with_name(f"{staged.name}.meta.json").write_text("{}")
+    record = _record(media=_media(format="jpg", path=f"media/{SHA}.jpg"))
+
+    result = hf_layout([record], tmp_path / "dataset", tmp_path / "media_staging")
+
+    assert result.paths_by_sha == {SHA: f"media/{SHA}.jpg"}
+    assert (tmp_path / "dataset" / "media" / f"{SHA}.jpg").read_bytes() == CLIP_BYTES
 
 
 def test_hf_layout_fails_closed_when_staged_clip_missing(tmp_path):

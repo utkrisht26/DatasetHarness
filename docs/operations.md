@@ -13,10 +13,13 @@ The main settings are:
 
 | Variable | Purpose |
 |----------|---------|
-| `ADH_DISCOVERY_MODEL` | Default deep-discovery model; `--discovery-model` wins. |
+| `ADH_DISCOVERY_MODEL` | Model that plans the search; `--discovery-model` wins. Unset: the job's first generator model. |
+| `ADH_DISCOVERY_AGENT` | `planner` (default: one planning call, then searches run in code) or `deep` (a tool-calling agent; many more calls). |
+| `OLLAMA_HOST`, `ADH_OLLAMA_NUM_CTX` | Where local models are served, and how many tokens they hold (default 8192). |
 | `ADH_LLM_BASE_URL`, `ADH_LLM_API_KEY` | Optional OpenAI-compatible model gateway. |
 | `ADH_GENERATOR_MODELS`, `ADH_JUDGE_MODELS` | Comma-separated Engine B model overrides. |
-| `TAVILY_API_KEY`, `PEXELS_API_KEY`, `OPENVERSE_API_KEY` | Discovery/media providers. |
+| `TAVILY_API_KEY`, `ADH_SEARXNG_URL` | A general search engine: Tavily, or a [SearXNG](https://docs.searxng.org) you run (its JSON format must be on). With neither, the web is searched through Wikipedia and Hacker News, which need no key. |
+| `PEXELS_API_KEY`, `OPENVERSE_API_KEY` | Media providers. |
 | `ADH_API_KEY`, `ADH_CORS_ORIGINS` | Gateway authentication and allowed browser origins. |
 | `ADH_LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL`. |
 | `ADH_PII_ENTITIES` | Comma-separated Presidio entity types to redact; default is direct identifiers only (email, phone, card, IBAN, IP, SSN…). Add `PERSON` for datasets about people. |
@@ -41,6 +44,81 @@ or crawling. Back up any previous dataset output before rebuilding it. A rebuild
 files the previous build wrote but the new one does not (e.g. a stale `validation.parquet`), so
 the dataset folder always matches its manifest.
 
+### One command: `adh make`
+
+`adh make spec.yaml` checks that the models are there, plans and approves sources, acquires them,
+builds the dataset, and tops it up until `target_size.records` is met. All state is in
+`--work-dir` (default `./runs/<job>`).
+
+- **Run the same command again to continue**, whether it was interrupted, a model went away, or
+  you raised the target. The plan, the approval, the downloads and every finished record are kept.
+- Changing what the dataset is about needs `--fresh`; it says so instead of mixing two datasets.
+- `discovery.approval_gate: true` asks before downloading. Without a terminal, pass `--yes`.
+- `--offline` uses no model at all. Its records are templates: good for testing, not for training.
+
+| Exit code | Meaning |
+|-----------|---------|
+| 0 | The target was met |
+| 1 | It failed, or found no source; the message says why |
+| 3 | A dataset was delivered, but the sources ran out below the target |
+| 4 | Paused: a model stopped answering, every source was busy, or a limit was reached. The same command continues, after a used-up limit once it is raised |
+| 130 | Interrupted with Ctrl-C. The same command continues |
+
+### How the web is searched and read
+
+One model call plans the topics and their queries, and another says which of the pages found are
+worth reading. Everything between is code, so a small local model is enough.
+
+- **Searches run side by side**, and a topic stops searching once it has four good pages. Repeats,
+  junk sites and licences the spec refuses are dropped before the model sees them.
+- **Nothing is asked twice.** Search and model replies are kept in the work directory, so a
+  restarted run plans in no time. `--fresh` asks again.
+- **It reads only what the dataset needs:** about three passages per record wanted, shared among
+  the topics. Links that name the topic are followed first.
+- **A page becomes several passages**, cut at its headings, because a record is written from about
+  4,000 characters. A long page grounds several different records instead of one.
+- **Lists of links or books are never used.** They name the topic most and explain nothing.
+- **Each question must belong.** A page on the topic often covers its neighbours too, so the judges
+  are first asked whether a question is part of what `description` says. Keep that field precise.
+- **No question comes twice.** A judge compares each new question with those already kept on its
+  topic or from its page, and drops one that asks the same in other words.
+- **No browser unless a page needs one.** Pages load over plain HTTP; Chrome starts only for those
+  whose text is drawn by scripts. robots.txt and a pause between requests to a site always apply.
+
+The run's notes end with a line like `web pages: 9 loaded, 6 kept (67%); 2 too short, 1 off topic`.
+Without Tavily or SearXNG the sources lean towards technology (Hacker News), and Wikipedia is
+used only if `allowed_licenses` has `CC-BY-SA-4.0`.
+[`eval/bench_discovery.py`](../eval/bench_discovery.py) measures all this without a model.
+
+### Local models (no API key)
+
+```bash
+ollama pull qwen3-vl:4b-instruct    # plans, writes, captions, and judges
+ollama pull gemma3:4b               # the second judge, from another maker
+```
+
+Put `ollama:<model>` ids in the spec as [`examples/local_images.yaml`](../examples/local_images.yaml)
+does, or add `--local` to `make`, `doctor`, `run`, `build`, `loop`, `discover` or `serve` to use
+these two for every role. `adh doctor` shows what is missing, and asks each model a question.
+
+- **Memory.** The two models take about 10 GB together. With less than 16 GB, start Ollama with
+  `OLLAMA_MAX_LOADED_MODELS=1`, so that it keeps one at a time (slower: they take turns loading), and
+  set `ADH_OLLAMA_NUM_CTX=4096` for image jobs, which saves about 0.6 GB per model.
+- **Pictures and memory.** Ollama 0.40 keeps a cache of past prompts that grows by about 170 MB
+  per picture, up to 8 GB per model. On a machine with 16 GB that ends in the system killing the
+  model ("unexpected EOF"). Turn it off when starting the server; nothing here benefits from it:
+
+  ```bash
+  LLAMA_ARG_CACHE_RAM=0 ollama serve
+  ```
+
+- **One job at a time.** On a processor without a graphics card, two models answering at once
+  slow each other down about twentyfold. A job asks one at a time; a second job would not wait.
+- **Speed.** On 4 processor cores without a graphics card, a question takes two to three minutes to
+  write and judge, and 4 to 7 minutes pass for each one kept. A captioned picture takes 2.5 to 4
+  minutes and a captioned clip about 5. Nearly all of it is the models' time, so a graphics card or
+  hosted models change these figures and little else does.
+
 ### Live models
 
 - **Reasoning models** spend part of `max_tokens` thinking before they answer. Set
@@ -48,11 +126,17 @@ the dataset folder always matches its manifest.
   A reply cut off at the limit is retried once with 8× the budget, capped at 32,768 tokens.
 - **Every model request times out after 600 s**, so a stalled connection cannot hang a build.
   Pass `timeout=` to `build_chat_model` to override.
+- **Records say only what their source says.** Each judge copies the words of the source that
+  support a statement, and those words are looked up; a statement without them drops the record.
+  The last judge looks at each disputed statement once more, so list the most careful one last.
+  If only the ending has no support ("This ensured clean water for the city"), it is cut and the
+  rest is graded.
 - **Records are standalone.** The generator writes records that never mention their source
   material, and returns a skip for grounding chunks with nothing to teach (navigation pages,
   job listings); the quality filter rejects records that refer to "the provided context".
 - Run long builds with an absolute `--work-dir`. Relative spec paths (`record_schema_ref`,
-  `rubric_ref`, `decontaminate_against`) resolve against the spec file's directory.
+  `rubric_ref`, `decontaminate_against`) resolve from the nearest folder above the spec that
+  contains the schema, so a spec may sit at any depth of the project.
 
 ## Development checks
 

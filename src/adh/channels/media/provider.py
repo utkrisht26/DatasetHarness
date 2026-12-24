@@ -11,6 +11,10 @@ can serve via ``supported_media_types``. Implementations:
   many backends as one port.
 * ``adh.channels.media.pexels.PexelsMediaProvider`` — the live Pexels API
   (optional extra ``adh[media]``), wired in ``adh.runtime.live_channels``.
+
+Two optional members let a composite spare a job pointless requests: ``states_licenses = False``
+marks a backend whose hits never have a licence, and ``for_job(spec)`` returns the backend
+narrowed to what the job accepts, or ``None`` when it has nothing for that job.
 """
 
 from __future__ import annotations
@@ -18,6 +22,8 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
+
+from adh.contract import DiscoveryConstraints
 
 
 @dataclass(frozen=True)
@@ -38,6 +44,30 @@ class MediaHit:
     # In-memory convenience so offline providers need no transport at all;
     # live providers leave it None and stream via :meth:`MediaProvider.download`.
     content: bytes | None = None
+
+
+def is_temporal(hit: MediaHit) -> bool:
+    """Duration-style bounds are meaningful only for temporal media."""
+    return hit.media_type == "video" or (hit.duration_s or 0.0) > 0
+
+
+def within_limits(hit: MediaHit, c: DiscoveryConstraints) -> bool:
+    """Whether length and orientation are what the job asks for, as far as they are known."""
+    if is_temporal(hit):
+        if c.media_min_duration_s is not None and hit.duration_s < c.media_min_duration_s:
+            return False
+        if c.media_max_duration_s is not None and hit.duration_s > c.media_max_duration_s:
+            return False
+    if c.media_orientation and hit.width and hit.height:
+        if _orientation(hit.width, hit.height) != c.media_orientation:
+            return False
+    return True
+
+
+def _orientation(width: int, height: int) -> str:
+    if width == height:
+        return "square"
+    return "landscape" if width > height else "portrait"
 
 
 @runtime_checkable

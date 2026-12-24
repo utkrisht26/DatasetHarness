@@ -92,24 +92,42 @@ Every record carries its own lineage
 
 ## Quickstart
 
-The offline demo runs the whole pipeline, Engine A and Engine B, with in-memory backends.
-It needs no API keys and no network access:
+### A real dataset, with no API key
+
+Every model runs on your machine through [Ollama](https://ollama.com). You need about 7 GB of
+disk for the two models and 16 GB of memory.
+
+```bash
+ollama pull qwen3-vl:4b-instruct
+ollama pull gemma3:4b
+uv sync --extra media --extra web --extra agents --extra deliver
+```
+
+```bash
+uv run adh doctor examples/local_images.yaml   # checks every model and tool the job needs
+```
+
+```bash
+uv run adh make examples/local_images.yaml     # image + caption pairs
+uv run adh make examples/local_videos.yaml     # video + caption pairs
+uv run adh make examples/local_qa.yaml         # question/answer pairs from web pages
+```
+
+`adh make` goes from the spec to a finished dataset: it finds sources, downloads them, writes
+the records, has two models from different makers check each one, and keeps going until the
+target is met. If it is interrupted or a model stops answering, run the same command again and it
+continues where it stopped. To use local models for a spec of your own, add `--local`.
+
+### The pipeline without any model
+
+The offline demo runs both engines on in-memory stand-ins, with no keys and no network:
 
 ```bash
 uv sync
 uv run python examples/demo_offline.py
 ```
 
-```text
-Fetch plan for job 'rust-async-demo':
-  2 ranked source(s), 0 synthesis aspect(s)
-   1. [datasets ] score=0.6495 shape=0.8   yield~1    lic=MIT
-   2. [web      ] score=0.4995 shape=0.8   yield~1    lic=MIT
-...
-records shipped    : 9  (from 48 generated, accept rate 18.8%)
-  by split        : {'train': 6, 'validation': 2, 'test': 1}
-  docs            : datasheet.md, croissant.json, README.md
-```
+### Hosted models and the other commands
 
 For live runs, install the extras you need (`web`, `agents`, `search`, `verify`, `dedup`,
 `deliver`, `serve`, `publish`, `pii`, ...) and copy [`.env.example`](./.env.example) to `.env`.
@@ -117,6 +135,8 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 
 | Command | What it does |
 |---------|--------------|
+| `adh make spec.yaml` | Spec to finished dataset in one command; run it again to continue |
+| `adh doctor [spec.yaml]` | Check that every model and tool a run needs is there and answers |
 | `adh validate spec.yaml` | Check a Job Spec against the contract and its referenced files |
 | `adh discover spec.yaml` | Print the ranked source plan |
 | `adh run spec.yaml --work-dir DIR` | Engine A: discover, approve, acquire |
@@ -133,6 +153,9 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 - **Reuse before scrape before synthesize.** An existing dataset that matches the shape beats
   re-crawling the web. Synthesis covers what neither can.
 - **Coverage, not page counts, decides when to stop.** Hard limits are only a safety floor.
+- **Read little, use all of it.** Pages are picked before they are loaded, loaded only while a topic
+  still needs material, and cut into passages that each ground a different record
+  ([details](./docs/operations.md#how-the-web-is-searched-and-read)).
 - **Verification matched to the data.** Tier 1 runs a deterministic check declared in the
   record schema. Tier 2 uses an LLM jury that requires models from two or more model families
   and swaps answer positions to reduce order bias. Tier 3 combines both. Nothing ships unverified.
@@ -148,12 +171,15 @@ The [operations guide](./docs/operations.md) covers configuration, model setup, 
 ## Media datasets
 
 Specs with `modality: "image"` or `"video"` collect real media assets instead of text about
-the topic. Sources include Openverse (keyless), Pexels, direct web harvest, and yt-dlp. Output
-can use trainer-ready layouts, such as the LTX-Video layout. See the [media guide](./docs/media.md).
+the topic. A vision model looks at each picture or clip and writes the caption, and two others look
+again to check it; one confirmed mistake drops the caption. Without a key, pictures come from Open
+Images, Wikimedia Commons and Openverse, and clips from the Internet Archive and Wikimedia Commons.
+Pexels, the open web and yt-dlp are used when they are set up. The result opens directly in Hugging
+Face's `imagefolder` loader, or in the LTX-Video trainer. See the [media guide](./docs/media.md).
 
 ## Engineering
 
-- **800+ hermetic tests** run offline in about a minute. Live search, registries, and models
+- **1,200+ hermetic tests** run offline in about a minute. Live search, registries, and models
   are replaced by in-memory stubs, so tests never make billed calls.
 - **CI** runs pre-commit (Ruff lint and format, file hygiene) and the full suite on every pull request.
 - **Service hardening:** bearer-token auth, a refusal to bind publicly without a key, CORS
@@ -172,9 +198,9 @@ uv run pytest -q
 ```text
 src/adh/
   contract/       Job Spec + record schema (the locked interface)
-  discovery/      heuristic + deep-research discovery agents, ranking, approval
+  discovery/      planned, heuristic and deep-research discovery, ranking, approval
   channels/       datasets · web (Crawl4AI) · media · synthesis
-  search/         Tavily web search, Hugging Face registry
+  search/         Wikipedia, Hacker News, SearXNG, Tavily, Hugging Face registry
   orchestration/  Engine A / Engine B, saturation, run store
   generation/     seeding + LLM generation
   verification/   quality filter, deterministic verifiers, LLM jury
@@ -205,10 +231,12 @@ docs/             design, contract, research, and operations docs
 All phases (contract, Engine A, Engine B, loop, publish, gateway) are implemented and have
 produced datasets on live models. Open items are tracked in [docs/memory.md](./docs/memory.md):
 
-- **Judge independence:** live runs have used generator and judge models from the same family.
-  A different-family judge and per-dimension score floors are next.
-- **Web license detection:** crawled pages are currently all `"unknown"`, which blocks public
-  publishing of web-derived data until license detection lands.
+- **Small models make small mistakes:** the local judges catch wrong objects, colours and actions
+  well, but they can miss a wrong count. Use larger or hosted models where that matters.
+- **Small models should not write from memory:** without a source to check against, false details
+  get past judges of the same size. Give local text jobs the `web` channel, as the example does.
+- **Web license detection:** only pages found through Wikipedia carry a known license. Others are
+  `"unknown"`, which blocks public publishing until license detection lands.
 - **Cost metering:** `cost_usd` comes back empty from OpenRouter responses, so the cost limit
   cannot trip on that provider yet.
 

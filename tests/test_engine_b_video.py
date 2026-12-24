@@ -13,13 +13,13 @@ import struct
 import pytest
 
 from adh.channels.media.staging import MediaStagingStore
-from adh.delivery.evals import assert_publishable
 from adh.contract import JobSpec, SourceChannel
+from adh.delivery.evals import assert_publishable
 from adh.generation import MediaPackager, SeedPoint
 from adh.generation.models import make_candidate_id
 from adh.generation.seed import NoveltyGate
 from adh.orchestration.engine_b import run_engine_b
-from adh.verification import Verdict
+from adh.verification import HeuristicJudge, Verdict
 
 
 def _mp4(duration_s: float = 6.0, width: int = 1920, height: int = 1080) -> bytes:
@@ -240,6 +240,7 @@ def test_engine_b_video_end_to_end_offline(minimal_spec_dict, repo_root, tmp_pat
         spec,
         work_dir=tmp_path,
         seed_engine=_FixedSeeds(seeds),
+        judge=HeuristicJudge(),
         schema_base_dir=repo_root,
         resume=False,
     )

@@ -29,6 +29,24 @@ def test_normalize_aliases_and_passthrough():
     assert normalize_license("") == "unknown"
 
 
+@pytest.mark.parametrize(
+    ("source", "output", "allowed"),
+    [
+        ("CC-BY-2.0", "CC-BY-4.0", True),  # what Flickr, and so Open Images, uses
+        ("cc-by-3.0", "CC-BY-SA-4.0", True),
+        ("CC-BY-2.0", "CC0-1.0", False),  # would drop the attribution term
+        ("CC-BY-SA-3.0", "CC-BY-SA-4.0", True),
+        ("CC-BY-SA-4.0", "CC-BY-SA-3.0", False),
+        ("CC-BY-SA-1.0", "CC-BY-SA-4.0", False),  # 1.0 has no "or later" clause
+        ("CC-BY-SA-3.0", "CC-BY-4.0", False),
+        ("CC-BY-NC-2.0", "CC-BY-4.0", False),
+        ("CC-BY-ND-2.0", "CC-BY-ND-4.0", False),
+    ],
+)
+def test_creative_commons_versions(source, output, allowed):
+    assert is_compatible(source, output) is allowed
+
+
 def test_unrecognized_source_only_same_license():
     assert is_compatible("GPL-3.0", "GPL-3.0")
     assert not is_compatible("GPL-3.0", "MIT")

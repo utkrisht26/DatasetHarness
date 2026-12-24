@@ -162,6 +162,9 @@ class _HtmlMediaExtractor(HTMLParser):
         return self._alts.get(absolute_url, "")
 
 
+_MAX_PAGES = 30  # pages read per query, however many assets are wanted
+
+
 @dataclass
 class DirectWebMediaProvider:
     """Open-web harvest behind the standard :class:`MediaProvider` port."""
@@ -169,6 +172,7 @@ class DirectWebMediaProvider:
     search_provider: SearchProvider
     fetcher: PoliteFetcher
     supported_media_types: frozenset[str] = frozenset({"image", "gif", "video"})
+    states_licenses = False
     #: per-asset download budget handed to the fetcher's stream gate.
     max_asset_bytes: int = 512 * 1024 * 1024
     _state: dict = field(default_factory=dict, init=False, repr=False, compare=False)
@@ -177,7 +181,7 @@ class DirectWebMediaProvider:
         wanted = frozenset(media_types) if media_types else None
         out: list[MediaHit] = []
         seen_urls: set[str] = set()
-        for serp_hit in self.search_provider.search(query, limit=max(limit, 1)):
+        for serp_hit in self.search_provider.search(query, limit=min(max(limit, 1), _MAX_PAGES)):
             page_url = serp_hit.url
             try:
                 html = self.fetcher.fetch_html(page_url)

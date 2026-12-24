@@ -1,6 +1,8 @@
 """``adh`` command-line entry point.
 
 Subcommands:
+  * ``adh make <spec.yaml>``      — spec to finished dataset in one command, resumable.
+  * ``adh doctor [spec.yaml]``    — check that every model and tool a run needs works.
   * ``adh validate <spec.yaml>``  — load + contract-check a Job Spec.
   * ``adh discover <spec.yaml>``  — run Source Discovery and print the ranked plan.
   * ``adh run <spec.yaml>``       — run Engine A end-to-end (with the approval gate).
@@ -10,6 +12,9 @@ The CLI is policy on top of the :func:`adh.orchestration.run_engine_a` /
 :func:`adh.orchestration.run_engine_b` mechanisms: it prompts a human at the approval
 gate (unless ``--autonomous``/``--yes``) and wires the live channels + generation/judge
 models when their optional extras are installed.
+
+Exit codes: 0 done; 1 failed (the message says why); 3 finished below the target; 4 paused
+because a model or a limit stopped it, so the same command continues later; 130 interrupted.
 """
 
 from __future__ import annotations
@@ -20,7 +25,16 @@ import os
 import sys
 from pathlib import Path
 
-from adh.contract import check_job_spec, load_job_spec
+from pydantic import ValidationError
+
+from adh.contract import (
+    JobSpec,
+    JobSpecError,
+    check_job_spec,
+    is_media_modality,
+    load_job_spec,
+    spec_base_dir,
+)
 from adh.delivery import (
     NotPublishableError,
     PublishRefusedError,
@@ -29,19 +43,32 @@ from adh.delivery import (
     evaluate_dataset,
     publish_dataset,
 )
-from adh.llm import UsageTracker
+from adh.llm import ModelUnavailableError, UsageTracker
 from adh.logconfig import configure_logging
+from adh.net import SourceExhaustedError
 from adh.discovery import (
     ApprovalDecision,
     AutoApprover,
     CallbackApprover,
+    PlanningError,
     render_plan,
 )
 from adh.generation import HeuristicGenerator
-from adh.orchestration import run_coverage_loop, run_engine_a, run_engine_b
+from adh.orchestration import make_dataset, run_coverage_loop, run_engine_a, run_engine_b
+from adh.preflight import ModelRoles, ask_model, check_job, render_checks
 from adh.verification import HeuristicJudge
-from adh.runtime import live_agent_factory, live_channels
-from adh.settings import DISCOVERY_MODEL_ENV, get_settings, load_dotenv_file
+from adh.runtime import channels_for, live_agent_factory, live_channels
+from adh.settings import (
+    DISCOVERY_MODEL_ENV,
+    LOCAL_JUDGES,
+    LOCAL_WRITER,
+    get_settings,
+    load_dotenv_file,
+    use_local_models,
+)
+
+EXIT_OK, EXIT_FAILED, EXIT_SHORT, EXIT_PAUSED, EXIT_INTERRUPTED = 0, 1, 3, 4, 130
+_EXIT_FOR = {"complete": EXIT_OK, "short": EXIT_SHORT, "paused": EXIT_PAUSED}
 
 
 def _interactive_decision(plan) -> ApprovalDecision:
@@ -67,7 +94,7 @@ def _interactive_decision(plan) -> ApprovalDecision:
 
 def _cmd_validate(args: argparse.Namespace) -> int:
     spec = load_job_spec(args.spec)
-    report = check_job_spec(spec, base_dir=Path(args.spec).resolve().parent.parent)
+    report = check_job_spec(spec, base_dir=spec_base_dir(args.spec, spec))
     print(f"Job spec {spec.name!r}: structural validation OK (tier {int(spec.verifiability_tier)})")
     for w in report.warnings:
         print(f"  warning: {w}")
@@ -79,16 +106,49 @@ def _cmd_validate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _discovery_model_from_args(args: argparse.Namespace) -> str | None:
-    """The configured discovery model id, or None for heuristic-only discovery."""
-    return None if getattr(args, "no_llm", False) else getattr(args, "discovery_model", None)
+def _discovery_model_from_args(args: argparse.Namespace, spec: JobSpec) -> str | None:
+    """The model that plans discovery, or None for heuristic-only discovery.
+
+    A chosen model wins (``--discovery-model``, then its variable). Otherwise the job's own
+    writer plans too: whoever configured one model should not need a key for another.
+    """
+    if getattr(args, "no_llm", False) or getattr(args, "offline", False):
+        return None
+    chosen = getattr(args, "discovery_model", None) or os.environ.get(DISCOVERY_MODEL_ENV)
+    if chosen:
+        return chosen
+    settings = get_settings()
+    writers = settings.generator_models or tuple(spec.generator_models or ())
+    return writers[0] if writers else settings.discovery_model
+
+
+def _load_spec(args: argparse.Namespace) -> JobSpec:
+    if getattr(args, "local", False):
+        use_local_models()
+    return load_job_spec(args.spec)
+
+
+def _approver(args: argparse.Namespace, spec: JobSpec):
+    if args.autonomous or args.yes or not spec.discovery.approval_gate:
+        return AutoApprover()
+    if not sys.stdin.isatty():
+        raise JobSpecError(
+            "the spec asks for approval of its sources (discovery.approval_gate), but there is "
+            "no terminal to ask in; pass --yes to approve them all"
+        )
+    return CallbackApprover(_interactive_decision)
+
+
+def _live_agent(args: argparse.Namespace, spec, usage: UsageTracker):
+    model = _discovery_model_from_args(args, spec)
+    return live_agent_factory(model, channels=channels_for(spec))(usage)
 
 
 def _cmd_discover(args: argparse.Namespace) -> int:
-    spec = load_job_spec(args.spec)
+    spec = _load_spec(args)
     work_dir = Path("./runs") / (spec.job_id or spec.name)
     usage = UsageTracker()
-    agent = live_agent_factory(_discovery_model_from_args(args))(usage)
+    agent = _live_agent(args, spec, usage)
     plan = agent.discover(spec, work_dir=work_dir)
     print(render_plan(plan))
     print(f"\ndiscovery LLM spend: {usage.total.total_tokens} token(s)")
@@ -96,20 +156,15 @@ def _cmd_discover(args: argparse.Namespace) -> int:
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
-    spec = load_job_spec(args.spec)
+    spec = _load_spec(args)
     work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
 
-    if args.autonomous or args.yes:
-        approver = AutoApprover()
-    elif spec.discovery.approval_gate:
-        approver = CallbackApprover(_interactive_decision)
-    else:
-        approver = AutoApprover()
+    approver = _approver(args, spec)
 
     usage = UsageTracker()
-    agent = live_agent_factory(_discovery_model_from_args(args))(usage)
+    agent = _live_agent(args, spec, usage)
 
-    channels = {} if args.no_fetch else live_channels()
+    channels = {} if args.no_fetch else live_channels(channels_for(spec))
     try:
         result = run_engine_a(
             spec,
@@ -135,12 +190,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"  manifest:           {result.manifest_path}")
     print(f"  lineage:            {result.lineage_path}")
     print(f"  summary:            {result.summary_path}")
-    return 0
+    if result.exit_reason == "completed":
+        return EXIT_OK
+    return EXIT_FAILED if result.exit_reason == "no_sources" else EXIT_PAUSED
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
     """Run Engine B (synthesis + curation) over an Engine A run directory."""
-    spec = load_job_spec(args.spec)
+    spec = _load_spec(args)
     work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
     if not Path(work_dir, "manifest.jsonl").exists():
         print(
@@ -148,10 +205,18 @@ def _cmd_build(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
-    # record_schema_ref / decontaminate_against in the spec resolve against the repo
-    # root (the spec lives in e.g. examples/), same base check_job_spec uses.
-    base_dir = Path(args.spec).resolve().parent.parent
-    result = run_engine_b(spec, work_dir=work_dir, resume=not args.fresh, schema_base_dir=base_dir)
+    base_dir = spec_base_dir(args.spec, spec)
+    offline = args.offline
+    if not offline and not _ready_to_write(spec):
+        return EXIT_FAILED
+    result = run_engine_b(
+        spec,
+        work_dir=work_dir,
+        generator=_offline_generator(spec) if offline else None,
+        judge=HeuristicJudge() if offline else None,
+        resume=not args.fresh,
+        schema_base_dir=base_dir,
+    )
     c = result.counts
     print(f"\nEngine B finished: exit_reason={result.exit_reason!r}")
     print(
@@ -170,7 +235,121 @@ def _cmd_build(args: argparse.Namespace) -> int:
         print(f"  docs:         {', '.join(p.name for p in result.docs)}")
     if result.coverage.thin_aspects:
         print(f"  thin aspects (re-discover candidates): {list(result.coverage.thin_aspects)}")
-    return 0
+    for note in result.notes:
+        print(f"  note:         {note}")
+    if result.exit_reason == "completed":
+        return EXIT_OK
+    return EXIT_FAILED if result.exit_reason == "no_records" else EXIT_PAUSED
+
+
+def _ready_to_write(spec: JobSpec) -> bool:
+    """Whether a writer is configured; template records are only made when asked for."""
+    roles = ModelRoles.for_job(spec, planner=None)
+    if roles.writers or is_media_modality(spec.modality):
+        return True
+    [check] = [c for c in check_job(spec, ModelRoles(None, (), ())) if c.fatal]
+    print(f"[adh] {check.detail}\n      fix: {check.remedy}", file=sys.stderr)
+    return False
+
+
+def _offline_generator(spec: JobSpec):
+    from adh.generation.media_packager import MediaPackager
+
+    return MediaPackager() if is_media_modality(spec.modality) else HeuristicGenerator()
+
+
+def _cmd_doctor(args: argparse.Namespace) -> int:
+    """Check every model and tool a run needs, and ask each model one small question."""
+    if args.spec:
+        spec = _load_spec(args)
+        roles = ModelRoles.for_job(spec, planner=_discovery_model_from_args(args, spec))
+        print(f"Checking what {spec.name!r} needs:")
+        checks = check_job(spec, roles)
+        media = is_media_modality(spec.modality)
+    else:
+        from adh.preflight import check_models
+
+        roles = ModelRoles(LOCAL_WRITER, (LOCAL_WRITER,), LOCAL_JUDGES)
+        print("No spec given; checking the default local models:")
+        checks, media = check_models(roles, media=True), True
+    print(render_checks(checks))
+    if any(c.fatal and not c.ok for c in checks):
+        return EXIT_FAILED
+    if args.quick:
+        return EXIT_OK
+    print("Asking each model one question (the first one also loads it):")
+    failed = False
+    for model_id in roles.all:
+        answer = ask_model(model_id, show_picture=media and roles.must_see(model_id))
+        print(render_checks([answer]), flush=True)
+        failed = failed or not answer.ok
+    print("\nNot ready." if failed else "\nReady.")
+    return EXIT_FAILED if failed else EXIT_OK
+
+
+def _cmd_make(args: argparse.Namespace) -> int:
+    """Spec to finished dataset: discover, acquire, build, and top up to the target."""
+    spec = _load_spec(args)
+    work_dir = Path(args.work_dir or f"./runs/{spec.job_id or spec.name}")
+    planner = _discovery_model_from_args(args, spec)
+    approver = _approver(args, spec)
+    if not args.offline:
+        checks = check_job(spec, ModelRoles.for_job(spec, planner=planner))
+        if any(not c.ok for c in checks):
+            print(render_checks(c for c in checks if not c.ok), file=sys.stderr)
+        if any(c.fatal and not c.ok for c in checks):
+            print("[adh] nothing was started; fix the above and run it again", file=sys.stderr)
+            return EXIT_FAILED
+
+    usage = UsageTracker()
+    channels = live_channels(channels_for(spec))
+    try:
+        result = make_dataset(
+            spec,
+            work_dir=work_dir,
+            agent=_live_agent(args, spec, usage),
+            channels=channels,
+            approver=approver,
+            generator=_offline_generator(spec) if args.offline else None,
+            judge=HeuristicJudge() if args.offline else None,
+            discovery_usage=usage,
+            schema_base_dir=spec_base_dir(args.spec, spec),
+            fresh=args.fresh,
+        )
+    finally:
+        for channel in channels.values():
+            close = getattr(channel, "close", None)
+            if callable(close):
+                close()
+
+    print(f"\n{result.outcome}: {result.records} of {result.target} record(s)", end="")
+    print("" if result.outcome == "complete" else f" — {result.reason}")
+    if result.build is not None:
+        counts = result.build.counts
+        print(f"  dataset:   {result.build.dataset_dir}")
+        print(f"  by split:  {result.build.delivery.counts_by_split}")
+        print(
+            f"  passed over: {counts.get('skipped_grounding', 0)} off topic or unusable, "
+            f"{counts.get('dropped_jury', 0)} rejected by the judges, "
+            f"{counts.get('dropped_verifier', 0)} failed the format check, "
+            f"{counts.get('duplicates', 0)} duplicate(s)"
+        )
+        if args.offline:
+            print("  note:      --offline: no model wrote or judged these records")
+    notes = [*result.notes, *(result.build.notes if result.build else [])]
+    if result.outcome != "complete":
+        for note in dict.fromkeys(notes):
+            print(f"  note:      {note}")
+    if result.outcome == "paused":
+        print(f"  Run {_continue_with(args)} to continue; nothing finished is lost.")
+    return _EXIT_FOR.get(result.outcome, EXIT_FAILED)
+
+
+def _continue_with(args: argparse.Namespace) -> str:
+    """What picks a stopped run up again; --fresh once more would throw it away."""
+    if getattr(args, "fresh", False):
+        return "the same command again without --fresh"
+    return "the same command again"
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
@@ -185,9 +364,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
         )
         return 1
 
-    # record_schema_ref / decontaminate_against resolve against the repo root
-    # (the spec lives in e.g. examples/), the same rule _cmd_build/curation use.
-    base_dir = Path(args.spec).resolve().parent.parent
+    base_dir = spec_base_dir(args.spec, spec)
     try:
         schema: dict | None = None
         if spec.record_schema_ref:
@@ -283,6 +460,8 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    if getattr(args, "local", False):
+        use_local_models()
     api_key = get_settings().service_api_key_value
     if (
         not api_key
@@ -304,7 +483,9 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     ).strip().lower() not in ("0", "false", "no", "off")
     app = create_app(
         runs_dir=args.runs_dir,
-        discovery_model=None if args.no_llm else args.discovery_model,
+        discovery_model=(
+            None if args.no_llm else args.discovery_model or get_settings().discovery_model
+        ),
         api_key=api_key,
         browser_preflight=BrowserPreflight(auto_install=auto_install),
     )
@@ -385,7 +566,7 @@ def _level_from_args(args: argparse.Namespace) -> str | None:
 
 def _cmd_loop(args: argparse.Namespace) -> int:
     """Run the coverage-gap loop (build -> re-discover thin aspects -> rebuild)."""
-    spec = load_job_spec(args.spec)
+    spec = _load_spec(args)
     work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
     if not Path(work_dir, "manifest.jsonl").exists():
         print(
@@ -394,17 +575,12 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         )
         return 1
 
-    if args.autonomous or args.yes:
-        approver = AutoApprover()
-    elif spec.discovery.approval_gate:
-        approver = CallbackApprover(_interactive_decision)
-    else:
-        approver = AutoApprover()
+    approver = _approver(args, spec)
 
     usage = UsageTracker()
-    agent = live_agent_factory(_discovery_model_from_args(args))(usage)
-    channels = {} if getattr(args, "no_fetch", False) else live_channels()
-    base_dir = Path(args.spec).resolve().parent.parent
+    agent = _live_agent(args, spec, usage)
+    channels = {} if getattr(args, "no_fetch", False) else live_channels(channels_for(spec))
+    base_dir = spec_base_dir(args.spec, spec)
     # --no-llm promises zero model calls: pin the deterministic collaborators so
     # neither the generator ladder nor the judge panel probes provider credentials.
     offline = getattr(args, "no_llm", False)
@@ -438,17 +614,66 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         print(f"  note:         {note}")
     print(f"  metrics:      {r.metrics.to_dict()}")
     print(f"  dataset:      {r.dataset_dir}  ({r.delivery.format})")
-    return 0
+    if r.exit_reason == "completed":
+        return EXIT_OK
+    return EXIT_FAILED if r.exit_reason == "no_records" else EXIT_PAUSED
+
+
+def _model_flags(parser: argparse.ArgumentParser, *, no_llm: str) -> None:
+    parser.add_argument(
+        "--discovery-model",
+        default=None,
+        help=f"model that plans the search (default: ${DISCOVERY_MODEL_ENV}, else the job's "
+        "first generator model)",
+    )
+    parser.add_argument("--no-llm", action="store_true", help=no_llm)
+    _local_flag(parser)
+
+
+def _local_flag(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="use models on this machine through Ollama for every role; needs no API key "
+        f"({', '.join(dict.fromkeys((LOCAL_WRITER, *LOCAL_JUDGES)))})",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
-    default_discovery_model = get_settings().discovery_model
     parser = argparse.ArgumentParser(
         prog="adh",
         description="Agentic Dataset Harness — Engine A (discover+acquire) + Engine B (synthesize+curate)",
     )
     common = _logging_parent()
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p_make = sub.add_parser(
+        "make",
+        parents=[common],
+        help="spec to finished dataset in one command; run it again to continue",
+    )
+    p_make.add_argument("spec", help="path to a Job Spec YAML")
+    p_make.add_argument("--work-dir", default=None, help="run directory (default ./runs/<job>)")
+    p_make.add_argument("--fresh", action="store_true", help="start over instead of continuing")
+    p_make.add_argument("--yes", action="store_true", help="approve all discovered sources")
+    p_make.add_argument("--autonomous", action="store_true", help=argparse.SUPPRESS)
+    p_make.add_argument(
+        "--offline",
+        action="store_true",
+        help="no models at all: template records, for trying out the pipeline only",
+    )
+    _model_flags(p_make, no_llm="plan the search without a model")
+    p_make.set_defaults(func=_cmd_make)
+
+    p_doc = sub.add_parser(
+        "doctor",
+        parents=[common],
+        help="check that every model and tool a run needs works",
+    )
+    p_doc.add_argument("spec", nargs="?", default=None, help="Job Spec to check for (optional)")
+    p_doc.add_argument("--quick", action="store_true", help="do not ask the models anything")
+    _model_flags(p_doc, no_llm="skip the planning model")
+    p_doc.set_defaults(func=_cmd_doctor)
 
     p_val = sub.add_parser(
         "validate", parents=[common], help="validate a Job Spec against the contract"
@@ -460,19 +685,7 @@ def build_parser() -> argparse.ArgumentParser:
         "discover", parents=[common], help="run source discovery and print the plan"
     )
     p_disc.add_argument("spec")
-    p_disc.add_argument(
-        "--discovery-model",
-        default=default_discovery_model,
-        help=(
-            "chat model id for deep discovery "
-            f"(default: {default_discovery_model}; ${DISCOVERY_MODEL_ENV})"
-        ),
-    )
-    p_disc.add_argument(
-        "--no-llm",
-        action="store_true",
-        help="heuristic-only discovery (no model calls)",
-    )
+    _model_flags(p_disc, no_llm="heuristic-only discovery (no model calls)")
     p_disc.set_defaults(func=_cmd_discover)
 
     p_run = sub.add_parser("run", parents=[common], help="run Engine A end-to-end")
@@ -481,19 +694,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--yes", action="store_true", help="approve all discovered sources")
     p_run.add_argument("--autonomous", action="store_true", help="run without the approval gate")
     p_run.add_argument("--fresh", action="store_true", help="ignore prior state (no resume)")
-    p_run.add_argument(
-        "--discovery-model",
-        default=default_discovery_model,
-        help=(
-            "chat model id for deep discovery "
-            f"(default: {default_discovery_model}; ${DISCOVERY_MODEL_ENV})"
-        ),
-    )
-    p_run.add_argument(
-        "--no-llm",
-        action="store_true",
-        help="heuristic-only discovery (no model calls)",
-    )
+    _model_flags(p_run, no_llm="heuristic-only discovery (no model calls)")
     p_run.add_argument(
         "--no-fetch",
         action="store_true",
@@ -513,6 +714,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_build.add_argument(
         "--fresh", action="store_true", help="ignore prior Engine B state (no resume)"
     )
+    p_build.add_argument(
+        "--offline",
+        action="store_true",
+        help="no models: template records and a rule-based judge, for trying things out",
+    )
+    _local_flag(p_build)
     p_build.set_defaults(func=_cmd_build)
 
     p_loop = sub.add_parser(
@@ -534,19 +741,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_loop.add_argument("--autonomous", action="store_true", help="run without the approval gate")
     # no --fresh here on purpose: the loop always resumes durable state (that
     # continuity is its whole point); use `adh run --fresh` to restart Engine A.
-    p_loop.add_argument(
-        "--discovery-model",
-        default=default_discovery_model,
-        help=(
-            "chat model id for deep discovery "
-            f"(default: {default_discovery_model}; ${DISCOVERY_MODEL_ENV})"
-        ),
-    )
-    p_loop.add_argument(
-        "--no-llm",
-        action="store_true",
-        help="heuristic discovery agent (offline; no model calls)",
-    )
+    _model_flags(p_loop, no_llm="heuristic discovery agent (offline; no model calls)")
     p_loop.add_argument(
         "--no-fetch",
         action="store_true",
@@ -604,19 +799,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="allow a non-loopback bind without ADH_API_KEY (unsafe; explicit opt-out)",
     )
-    p_serve.add_argument(
-        "--discovery-model",
-        default=default_discovery_model,
-        help=(
-            "chat model id for deep discovery "
-            f"(default: {default_discovery_model}; ${DISCOVERY_MODEL_ENV})"
-        ),
-    )
-    p_serve.add_argument(
-        "--no-llm",
-        action="store_true",
-        help="heuristic-only discovery (no model calls)",
-    )
+    _model_flags(p_serve, no_llm="heuristic-only discovery (no model calls)")
     p_serve.add_argument(
         "--no-browser-install",
         action="store_true",
@@ -656,7 +839,26 @@ def main(argv: list[str] | None = None) -> int:
     # Install the stderr trace before dispatch so discovery/acquisition/build all
     # log (deep-agent tool + model turns, crawler progress, Engine B drops).
     configure_logging(_level_from_args(args))
-    return args.func(args)
+    try:
+        return args.func(args)
+    except ModelUnavailableError as exc:
+        print(f"[adh] {exc}", file=sys.stderr)
+        return EXIT_PAUSED
+    except SourceExhaustedError as exc:
+        print(f"[adh] every source is busy ({exc}); try again later", file=sys.stderr)
+        return EXIT_PAUSED
+    except (JobSpecError, PlanningError, FileNotFoundError) as exc:
+        print(f"[adh] {exc}", file=sys.stderr)
+        return EXIT_FAILED
+    except ValidationError as exc:
+        print(f"[adh] invalid {exc.title}:", file=sys.stderr)
+        for error in exc.errors():
+            where = ".".join(map(str, error["loc"])) or "spec"
+            print(f"  {where}: {error['msg']}", file=sys.stderr)
+        return EXIT_FAILED
+    except KeyboardInterrupt:
+        print(f"\n[adh] interrupted; run {_continue_with(args)} to continue", file=sys.stderr)
+        return EXIT_INTERRUPTED
 
 
 if __name__ == "__main__":  # pragma: no cover

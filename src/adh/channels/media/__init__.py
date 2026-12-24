@@ -25,6 +25,9 @@ __all__ = [
 _LIVE_PROVIDERS = {
     "PexelsMediaProvider": ".pexels",
     "OpenverseImageProvider": ".openverse",
+    "OpenImagesProvider": ".openimages",
+    "InternetArchiveProvider": ".internet_archive",
+    "CommonsMediaProvider": ".commons",
     "DirectWebMediaProvider": ".direct_web",
     "YtDlpMediaProvider": ".ytdlp",
 }

@@ -159,7 +159,9 @@ def test_keyless_request_sends_no_auth_header():
 
     path, params, headers = client.get_calls[0]
     assert path == "/v1/images/"
-    assert params["q"] == "q" and params["page_size"] == 3
+    assert params["q"] == "q"
+    # a request costs the same whatever its size, and ten a day is the keyless limit
+    assert params["page_size"] == 20
     assert all("authorization" not in k.lower() for k in headers)
 
 

@@ -13,6 +13,8 @@ design from the B1 spike, hardened per the engineering review:
 * fetch-time enforcement of robots.txt, domain allow/deny, and an SSRF guard that
   covers both literal private addresses *and* hostnames resolving into them
   (DNS-rebinding defense; see :meth:`CrawlService._check_resolved_host`)
+* optionally plain HTTP first (``ServiceConfig.http_first``), with the browser kept for
+  pages that are empty until their scripts have run
 * idempotent ``close()``
 
 Crawl4AI is an **optional extra** (``adh[web]``): it is imported lazily inside the
@@ -30,9 +32,12 @@ import threading
 import time
 from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeoutError
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Optional, Protocol
 from urllib.parse import urlparse
+
+from adh.net import PageSkipped, PoliteFetcher, left_to_proxy, proxy_for
+from adh.net import is_blocked_ip as _is_blocked_ip
 
 from ..browser_setup import (
     browser_missing_message,
@@ -41,34 +46,9 @@ from ..browser_setup import (
     summarize_error,
 )
 from .contracts import CrawlRequest, CrawlResponse, Outlink
+from .plain_http import PlainHttpCrawler
 
 logger = logging.getLogger(__name__)
-
-
-def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """True if ``ip`` is not publicly routable (SSRF guard predicate).
-
-    Rejects private (RFC1918/ULA), loopback, link-local (including the cloud
-    IMDS at 169.254.169.254), reserved, multicast, and unspecified addresses,
-    plus anything ``ipaddress`` does not consider globally routable. IPv4
-    addresses tunneled inside IPv6 are unwrapped first — IPv4-mapped
-    (``::ffff:a.b.c.d``) and 6to4 (``2002::/16``) — so a private target in an
-    IPv6 wrapper is still caught (e.g. ``::ffff:127.0.0.1``, 6to4-over-IMDS).
-    """
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        elif ip.sixtofour is not None:
-            ip = ip.sixtofour
-    return (
-        not ip.is_global
-        or ip.is_private
-        or ip.is_loopback
-        or ip.is_link_local
-        or ip.is_reserved
-        or ip.is_multicast
-        or ip.is_unspecified
-    )
 
 
 async def _default_host_resolver(host: str) -> list[str]:
@@ -161,20 +141,16 @@ def _default_crawler_factory() -> _Crawler:
     return AsyncWebCrawler(config=BrowserConfig())
 
 
-def _default_http_crawler_factory() -> _Crawler:  # pragma: no cover - needs crawl4ai
-    """Browserless fallback: plain HTTP GET + the same scraping/markdown pipeline.
-
-    Used only when the Playwright browser is missing. It cannot run JavaScript, so
-    script-rendered pages come back thin, but static docs sites crawl fine.
-    """
+def _default_http_crawler(fetcher: PoliteFetcher) -> _Crawler:
+    """Pages over plain HTTP through ``fetcher``, with Crawl4AI extracting the text."""
     try:
         from crawl4ai import AsyncWebCrawler
         from crawl4ai.async_crawler_strategy import AsyncHTTPCrawlerStrategy
-    except ImportError as exc:
+    except ImportError as exc:  # pragma: no cover - exercised only without the extra
         raise Crawl4AIUnavailableError(
             "crawl4ai is required for the live web channel; install with: pip install 'adh[web]'"
         ) from exc
-    return AsyncWebCrawler(crawler_strategy=AsyncHTTPCrawlerStrategy())
+    return PlainHttpCrawler(fetcher, AsyncWebCrawler(crawler_strategy=AsyncHTTPCrawlerStrategy()))
 
 
 def _default_run_config(
@@ -182,15 +158,23 @@ def _default_run_config(
 ) -> object:  # pragma: no cover - needs crawl4ai
     # crawl4ai 0.9 moved the content filter behind the markdown generator;
     # ``CrawlerRunConfig(content_filter=...)`` (the 0.8 signature) is gone. The
-    # PruningContentFilter still produces ``result.markdown.fit_markdown``.
-    from crawl4ai import CrawlerRunConfig
-    from crawl4ai.content_filter_strategy import PruningContentFilter
+    # pruning filter still produces ``result.markdown.fit_markdown``.
+    from crawl4ai import CrawlerRunConfig, ProxyConfig
     from crawl4ai.markdown_generation_strategy import DefaultMarkdownGenerator
 
+    from .pruning import SentencePruningFilter
+
+    # Neither the browser nor Crawl4AI reads the proxy variables by itself.
+    proxy = proxy_for(request.url)
     return CrawlerRunConfig(
+        proxy_config=ProxyConfig(server=proxy) if proxy else None,
         check_robots_txt=request.respect_robots_txt,
+        verbose=False,
         markdown_generator=DefaultMarkdownGenerator(
-            content_filter=PruningContentFilter(threshold=0.48)
+            content_filter=SentencePruningFilter(threshold=0.48),
+            # Links are collected separately. Their addresses are a quarter to 40% of a
+            # page's text, and a model reading it pays for every character.
+            options={"ignore_links": True, "ignore_images": True},
         ),
     )
 
@@ -209,6 +193,11 @@ class ServiceConfig:
     # When the Playwright browser is not installed, fetch over plain HTTP instead of
     # failing every page. The browser is retried every ``browser_retry_seconds``.
     http_fallback: bool = True
+    # Load every page over plain HTTP and start the browser only for the ones that come
+    # back empty because scripts draw them. Same text on ordinary pages, far less memory.
+    http_first: bool = False
+    # Seconds between two requests to one host (robots.txt Crawl-delay may ask for more).
+    host_interval_s: float = 0.0
     browser_retry_seconds: float = 120.0
 
 
@@ -223,10 +212,15 @@ class CrawlService:
         run_config_factory: RunConfigFactory | None = None,
         host_resolver: HostResolver | None = None,
         http_crawler_factory: CrawlerFactory | None = None,
+        fetcher: PoliteFetcher | None = None,
     ) -> None:
         self.config = config or ServiceConfig()
+        # Owns robots.txt and the pace per host, for plain fetches and the browser alike.
+        self._fetcher = fetcher or PoliteFetcher(min_interval_s=self.config.host_interval_s)
         self._crawler_factory = crawler_factory or _default_crawler_factory
-        self._http_crawler_factory = http_crawler_factory or _default_http_crawler_factory
+        self._http_crawler_factory = http_crawler_factory or (
+            lambda: _default_http_crawler(self._fetcher)
+        )
         self._run_config_factory = run_config_factory or _default_run_config
         # Injectable for tests; the default resolves via loop.getaddrinfo.
         self._resolve_host: HostResolver = host_resolver or _default_host_resolver
@@ -281,7 +275,7 @@ class CrawlService:
         async with self._lock:
             if self._http_crawler is not None:
                 return self._http_crawler
-            logger.info("Initializing plain-HTTP fallback crawler...")
+            logger.info("Initializing plain-HTTP crawler...")
             crawler = self._http_crawler_factory()
             await asyncio.wait_for(crawler.start(), timeout=self.config.browser_init_timeout)
             self._http_crawler = crawler
@@ -384,6 +378,8 @@ class CrawlService:
         try:
             resolved = await self._resolve_host(host)
         except (OSError, UnicodeError) as exc:
+            if left_to_proxy(url):
+                return None  # the proxy resolves and dials it; we never connect directly
             logger.warning("DNS resolution failed for %s (%s): %s", url, host, exc)
             return (
                 f"Could not resolve {host} (DNS lookup failed; check the address or your network)"
@@ -424,45 +420,24 @@ class CrawlService:
             )
 
         async with self._semaphore:
-            via = "browser"
             try:
-                if self._use_browser():
-                    try:
-                        result = await self._run_with(await self._ensure_crawler(), request)
-                        browser_error = _result_error(result)
-                        if is_browser_missing_error(browser_error):
-                            raise RuntimeError(browser_error)
-                    except asyncio.TimeoutError:
-                        raise
-                    except Exception as exc:  # noqa: BLE001 - classified below
-                        if not is_browser_missing_error(str(exc)):
-                            raise
-                        self._mark_browser_missing(str(exc))
-                        await self._recover()
-                        if not self.config.http_fallback:
-                            return CrawlResponse(
-                                url=request.url, error=browser_missing_message(), **_echo(request)
-                            )
-                        via = "http"
-                        result = await self._run_with(await self._ensure_http_crawler(), request)
-                    else:
-                        if self._browser_missing_since is not None:
-                            logger.info("Playwright browser is available again; using it.")
-                        self._browser_missing_since = None
-                else:
-                    via = "http"
-                    result = await self._run_with(await self._ensure_http_crawler(), request)
+                loaded = await self._load(request)
             except asyncio.TimeoutError:
                 # Per-request timeout: do NOT tear down the shared browser.
                 logger.warning("Crawl timed out for %s", request.url)
                 return CrawlResponse(url=request.url, error="Page load timed out", **_echo(request))
-            except Exception as exc:  # noqa: BLE001 - treated as browser-fatal
-                logger.warning("Crawl failed (recovering) for %s: %s", request.url, exc)
-                if via == "browser":
-                    await self._recover()
+            except PageSkipped as exc:  # robots.txt, asked before the browser dials
+                return CrawlResponse(url=request.url, error=str(exc), **_echo(request))
+            except Exception as exc:  # noqa: BLE001 - the browser was already recycled
+                logger.warning("Crawl failed for %s: %s", request.url, exc)
                 return CrawlResponse(
                     url=request.url, error=summarize_error(str(exc)), **_echo(request)
                 )
+            if loaded is None:
+                return CrawlResponse(
+                    url=request.url, error=browser_missing_message(), **_echo(request)
+                )
+            result, via = loaded
 
             error = _result_error(result)
             if error is not None:
@@ -478,6 +453,16 @@ class CrawlService:
                 )
 
             self._pages_scraped += 1
+            landed = getattr(result, "redirected_url", None)
+            if landed and landed != request.url:
+                # A redirect must not lead where the address itself would be refused.
+                reason = self._reject_reason(replace(request, url=landed))
+                if reason is None and self.config.block_private_addresses:
+                    reason = await self._check_resolved_host(landed)
+                if reason is not None:
+                    return CrawlResponse(
+                        url=request.url, error=f"redirected: {reason}", **_echo(request)
+                    )
             markdown = getattr(getattr(result, "markdown", None), "fit_markdown", "") or ""
             return CrawlResponse(
                 url=request.url,
@@ -494,6 +479,49 @@ class CrawlService:
                 fetched_via=via,
                 **_echo(request),
             )
+
+    async def _load(self, request: CrawlRequest) -> tuple[object, str] | None:
+        """The page and how it was loaded; ``None`` when it takes a browser we lack."""
+        plain: object | None = None
+        if self.config.http_first or not self._use_browser():
+            plain = await self._run_with(await self._ensure_http_crawler(), request)
+            empty = getattr(plain, "needs_javascript", False)
+            if not (empty and self.config.http_first and self._use_browser()):
+                return plain, "http"
+        rendered = await self._render(request)
+        if rendered is not None:
+            return rendered, "browser"
+        if plain is None:
+            if not self.config.http_fallback:
+                return None
+            plain = await self._run_with(await self._ensure_http_crawler(), request)
+        return plain, "http"
+
+    async def _render(self, request: CrawlRequest) -> object | None:
+        """The page as the browser draws it, or ``None`` when no browser is installed.
+
+        Any error but a timeout means the browser died: it is recycled, then re-raised.
+        """
+        await asyncio.to_thread(
+            self._fetcher.admit, request.url, respect_robots=request.respect_robots_txt
+        )
+        try:
+            result = await self._run_with(await self._ensure_crawler(), request)
+            browser_error = _result_error(result)
+            if is_browser_missing_error(browser_error):
+                raise RuntimeError(browser_error)
+        except asyncio.TimeoutError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classified here
+            await self._recover()
+            if not is_browser_missing_error(str(exc)):
+                raise
+            self._mark_browser_missing(str(exc))
+            return None
+        if self._browser_missing_since is not None:
+            logger.info("Playwright browser is available again; using it.")
+        self._browser_missing_since = None
+        return result
 
     async def _run_with(self, crawler: _Crawler, request: CrawlRequest) -> object:
         run_cfg = self._run_config_factory(request)

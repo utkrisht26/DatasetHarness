@@ -46,22 +46,31 @@ class HfDatasetRegistry:
         return self.api
 
     def search(self, query: str, *, limit: int = 10) -> list[DatasetHit]:
+        """Datasets whose *name* matches: the Hub search does not look at descriptions."""
         api = self._client()
         results = api.list_datasets(search=query, limit=limit, sort="downloads")
         hits: list[DatasetHit] = []
         for ds in results:
+            if getattr(ds, "gated", False):
+                continue  # cannot be downloaded without its owner's approval
             ds_id = getattr(ds, "id", None) or getattr(ds, "id_or_path", "")
+            tags = list(getattr(ds, "tags", None) or [])
             card = getattr(ds, "card_data", None) or {}
-            license_val = None
-            if isinstance(card, dict):
-                license_val = card.get("license")
-            license_val = license_val or getattr(ds, "license", None)
+            license_val = card.get("license") if isinstance(card, dict) else None
+            license_val = (
+                license_val
+                or getattr(ds, "license", None)
+                or next(
+                    (t.removeprefix("license:") for t in tags if t.startswith("license:")), None
+                )
+            )
+            about = " ".join((getattr(ds, "description", None) or "").split())
             hits.append(
                 DatasetHit(
                     dataset_id=ds_id,
                     locator=f"https://huggingface.co/datasets/{ds_id}",
                     title=ds_id,
-                    description=" ".join(getattr(ds, "tags", []) or []),
+                    description=" ".join([about, *tags]).strip(),
                     license=license_val,
                     downloads=getattr(ds, "downloads", 0) or 0,
                     last_modified=str(getattr(ds, "last_modified", "") or "") or None,

@@ -26,6 +26,7 @@ from adh.delivery.evals import evaluate_dataset
 from adh.delivery.publish import PublishRefusedError, publish_dataset
 from adh.discovery.models import CandidateSource, RankedSource, SourceEvaluation
 from adh.generation import SeedPoint
+from adh.verification import HeuristicJudge
 
 
 def _png(width: int = 640, height: int = 480, marker: int = 0) -> bytes:
@@ -166,7 +167,7 @@ def test_mixed_license_image_job_end_to_end(minimal_spec_dict, repo_root, tmp_pa
     mystery = _hit(
         media_id="web",
         page_url="https://blog.example/cliffs",
-        download_url="https://pics.example/cliff.png",
+        download_url="https://pics.example/cliff.jpeg",  # a PNG all the same
         # title must share a query word or InMemoryMediaProvider filters it out
         title="Rocky mountain cliffs rising over the sea at first light",
         tags=("coast", "landscape"),
@@ -218,6 +219,7 @@ def test_mixed_license_image_job_end_to_end(minimal_spec_dict, repo_root, tmp_pa
         spec,
         work_dir=tmp_path,
         seed_engine=_ChunksAsSeeds(chunks),
+        judge=HeuristicJudge(),
         schema_base_dir=repo_root,
         resume=False,
     )

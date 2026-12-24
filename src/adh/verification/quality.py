@@ -32,7 +32,17 @@ _SOURCE_REFERENCE_RE = re.compile(
     r"\b(?:the|this)\s+(?:provided|supplied)\s+(?:[\w'-]+\s+){0,4}?"
     r"(?:context|source|text|excerpt|passage|document|index|listing|page|snippet|material|article)s?\b"
     r"|\b(?:the|this)\s+excerpt\b"
-    r"|\bsource\s+context\b",
+    r"|\bsource\s+context\b"
+    r"|\breference\s+material\b"
+    # "... though the material does not explain why", "according to the text"
+    r"|\b(?:the|this)\s+(?:source\s+)?(?:material|passage|text|article|source)\s+"
+    r"(?:(?:does|do|did)\s+not\s+|doesn't\s+|only\s+|also\s+)?"
+    r"(?:explain|mention|state|say|describe|specif(?:y|ie))s?\b"
+    r"|\b(?:according\s+to|as\s+(?:described|stated|mentioned|noted|explained)\s+in)\s+"
+    r"(?:the|this)\s+(?:material|passage|text|article|source)\b"
+    # "as seen in Figure 1e": a text record has no figures
+    r"|\b(?:in|see|by|from)\s+fig(?:ures?|s)?\.?\s+S?\d+[a-z]?\b"
+    r"|\b(?:see|(?:as|seen|shown|given|listed)\s+in)\s+table\s+S?\d+[a-z]?\b",
     re.IGNORECASE,
 )
 _STOPWORDS = frozenset(

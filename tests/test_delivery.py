@@ -90,6 +90,16 @@ def test_rewrite_removes_shards_the_new_build_no_longer_has(tmp_path, fmt):
     assert shards == {f"train.{ext}", f"test.{ext}"}
 
 
+def test_a_line_separator_inside_a_text_is_not_a_new_record(tmp_path):
+    """U+2028 is common in text from the web; reading the dataset back ended in a crash."""
+    from adh.delivery.evals import evaluate_dataset
+
+    record = _record(0, "train").model_copy(update={"output": "first\u2028second\x85third"})
+    write_dataset([record], spec=_spec(), out_dir=tmp_path)
+
+    assert evaluate_dataset(tmp_path).total_records == 1
+
+
 def test_rewrite_never_deletes_outside_the_dataset_dir(tmp_path):
     out = tmp_path / "dataset"
     outside = tmp_path / "keep.jsonl"

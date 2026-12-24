@@ -147,7 +147,7 @@ def run_coverage_loop(
             notes.append(f"round budget exhausted ({max_rounds}); still thin: {', '.join(thin)}")
             return _outcome("max_rounds")
 
-        merged, fresh_ids, dry_aspects = _rediscover_thin(spec, plan, thin, agent, notes)
+        merged, fresh_ids, dry_aspects = rediscover_thin(spec, plan, thin, agent, notes)
         if dry_aspects:
             notes.append(f"re-discovery found nothing new for: {', '.join(dry_aspects)}")
         if not fresh_ids:
@@ -181,7 +181,7 @@ def run_coverage_loop(
         plan = merged
 
 
-def _rediscover_thin(
+def rediscover_thin(
     spec: JobSpec,
     plan: FetchPlan,
     thin: tuple[str, ...],

@@ -171,6 +171,18 @@ def test_probe_jpeg_walks_to_the_sof_segment(tmp_path):
     assert result.duration_s is None
 
 
+def test_probe_gif_reads_frames_of_any_size(tmp_path):
+    """A frame is a chain of blocks of at most 255 bytes: 1.3 MB makes 5000 of them."""
+    small = _gif_bytes()
+    blocks = (b"\xff" + b"\x00" * 255) * 5000
+    large = _clip_file(tmp_path, small.replace(b"\x02\x44\x01\x00", blocks + b"\x00"), name="l.gif")
+    cut = _clip_file(tmp_path, large.read_bytes()[:-400], name="cut.gif")
+
+    assert (probe_media(large).width, probe_media(large).height) == (20, 10)
+    with pytest.raises(MediaProbeError, match="truncated"):
+        probe_media(cut)
+
+
 def test_probe_gif_distinguishes_static_from_animated(tmp_path):
     static = _clip_file(tmp_path, _gif_bytes(frames=1), name="a.gif")
     looping = _clip_file(tmp_path, _gif_bytes(frames=3), name="b.gif")
@@ -191,6 +203,57 @@ def test_probe_webp_reads_vp8x_canvas(tmp_path):
 
     assert result.media_type == "webp"
     assert (result.width, result.height) == (150, 90)
+
+
+def _ebml(element: int, payload: bytes) -> bytes:
+    """One element, its size written in eight bytes."""
+    name = element.to_bytes((element.bit_length() + 7) // 8, "big")
+    return name + (len(payload) | 1 << 56).to_bytes(8, "big") + payload
+
+
+def _webm_bytes(*, duration_ms: float | None = 7018.0, width=720, height=556) -> bytes:
+    info = _ebml(0x2AD7B1, (1_000_000).to_bytes(3, "big"))
+    if duration_ms is not None:
+        info += _ebml(0x4489, struct.pack(">d", duration_ms))
+    sound = _ebml(0xAE, _ebml(0xE1, _ebml(0x9F, b"\x02")))
+    size = _ebml(0xB0, width.to_bytes(2, "big")) + _ebml(0xBA, height.to_bytes(2, "big"))
+    tracks = _ebml(0x1654AE6B, sound + _ebml(0xAE, _ebml(0xE0, size)))
+    segment = _ebml(0x1549A966, info) + tracks + _ebml(0x1F43B675, b"\x00" * 64)
+    return _ebml(0x1A45DFA3, b"") + _ebml(0x18538067, segment)
+
+
+def test_probe_webm_reads_duration_and_dimensions(tmp_path):
+    probed = probe_media(_clip_file(tmp_path, _webm_bytes(), "clip.webm"))
+
+    assert (probed.media_type, probed.container) == ("video", "webm")
+    assert probed.duration_s == pytest.approx(7.018)
+    assert (probed.width, probed.height) == (720, 556)
+
+
+@pytest.mark.parametrize(
+    "data", [_webm_bytes(duration_ms=None), _webm_bytes()[:20], b"\x1aE\xdf\xa3"]
+)
+def test_probe_webm_without_a_duration_raises(tmp_path, data):
+    with pytest.raises(MediaProbeError):
+        probe_media(_clip_file(tmp_path, data, "clip.webm"))
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("empty-mvhd.mp4", _box(b"ftyp", b"isom") + _box(b"moov", _box(b"mvhd"))),
+        ("short-mvhd.mp4", _box(b"ftyp", b"isom") + _box(b"moov", _box(b"mvhd", bytes(9)))),
+        ("nan.webm", _webm_bytes(duration_ms=float("nan"))),
+        ("negative.webm", _webm_bytes(duration_ms=-5.0)),
+    ],
+)
+def test_a_damaged_header_is_an_unreadable_file_not_a_crash(tmp_path, name, data):
+    """An IndexError here ended the whole run, again on every resume: the file stays on disk."""
+    path = tmp_path / name
+    path.write_bytes(data)
+
+    with pytest.raises(MediaProbeError):
+        probe_media(path)
 
 
 def test_sniffed_magic_beats_the_file_extension(tmp_path):

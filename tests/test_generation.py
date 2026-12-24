@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timezone
 
 import pytest
@@ -111,6 +112,15 @@ def test_seed_engine_zero_seeds():
 
 
 # --------------------------------------------------------------------- novelty gate
+def test_novelty_gate_reads_any_script():
+    """A question with no Latin letter had no words, and was dropped as nothing new."""
+    gate = NoveltyGate()
+
+    assert gate.is_novel("Как работает двигатель внутреннего сгорания?")
+    assert gate.is_novel("空はなぜ青いのですか?")
+    assert not gate.is_novel("как работает двигатель внутреннего сгорания")
+
+
 def test_novelty_gate_rejects_near_duplicate():
     gate = NoveltyGate(threshold=0.6, ngram=2)
     assert gate.is_novel("explain async macros at a basic level")
@@ -402,6 +412,55 @@ def test_grounded_prompt_demands_standalone_records_and_offers_skip():
     assert '"skip"' in prompt
     # the old wording made the context the *subject* of the record
     assert "Ground the record ONLY in this source context" not in prompt
+
+
+def test_a_grounded_prompt_lets_the_passage_pick_the_subject():
+    """Given the topic's keywords, a small model asked every passage the same general question."""
+    from adh.generation.prompts import generation_prompt
+
+    seed = replace(_one_seed(), keywords=("kw-one", "kw-two"), avoid=("How long is it?",))
+    grounded = generation_prompt(seed, _spec(tier=2), grounding="Tokio steals tasks.")
+    from_memory = generation_prompt(seed, _spec(tier=2))
+
+    assert "kw-one" not in grounded and "kw-one" in from_memory
+    assert "write only what you are certain of" in from_memory
+    # what is already covered comes after the passage, where a small model still heeds it
+    assert grounded.index("Tokio steals tasks.") < grounded.index("How long is it?")
+    # and a passage with one idea in it may be passed over, rather than reworded
+    assert "nothing else to ask" in grounded and "nothing else to ask" not in from_memory
+
+
+@pytest.mark.parametrize(
+    "tier, grounding, copies",
+    [
+        (2, "Tokio steals tasks.", True),
+        (3, "Tokio steals tasks.", True),
+        (2, "", False),
+        (1, "Tokio steals tasks.", False),
+    ],
+)
+def test_a_grounded_answer_starts_with_the_facts_it_is_made_of(tier, grounding, copies):
+    """Otherwise a small model fills it up with what the passage does not say."""
+    from adh.generation.generator import _reply_schema
+    from adh.generation.prompts import generation_prompt
+
+    prompt = generation_prompt(_one_seed(), _spec(tier=tier), grounding=grounding)
+    schema = _reply_schema(_spec(tier=tier), grounded=bool(grounding))
+    record = schema["anyOf"][0] if grounding else schema
+
+    assert ("First write `facts`" in prompt) == ('{"facts": [' in prompt) == copies
+    assert ("facts" in record["required"]) == copies
+    assert "{answer}" not in prompt and "{{" not in prompt
+
+
+def test_the_copied_facts_are_not_part_of_the_record():
+    import json
+
+    reply = {"facts": ["It steals tasks."], "input": "Q?", "output": "A."}
+
+    [cand] = _scripted_llm([json.dumps(reply)]).generate(_one_seed(), spec=_spec(tier=2))
+
+    assert (cand.input, cand.output) == ("Q?", "A.") and "steals" not in str(cand.to_dict())
 
 
 def test_llm_generator_clean_json_needs_no_reask():

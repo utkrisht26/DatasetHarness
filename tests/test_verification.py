@@ -130,12 +130,19 @@ def test_quality_still_rejects_repeated_content_lines():
         "Can the supplied Rust Users help listing alone support an expert-level explanation?",
         "The provided source is a topic index for the book; it does not explain traits.",
         "This excerpt introduces asynchronous Rust but the source context omits Pin.",
+        # written by qwen3-vl:4b from a passage on the aqueduct of Segovia
+        "This reflects civic traditions, though the source material does not explain the date.",
+        "Traditions differ, though the source does not explain why the date was chosen.",
+        "As stated in the source, the arches are 28.5 m high.",
+        # and from a paper on the aqueduct of Divona
+        "Workers used a hand tool with a flat blade, as seen in Figure 1e.",
+        "The flow is given in Table 2 (see Fig. S9).",
     ],
 )
 def test_standalone_check_rejects_records_about_their_source(text):
     result = QualityFilter().check_standalone(text)
     assert not result.ok
-    assert "source" in result.reason
+    assert "refers to its source" in result.reason
 
 
 @pytest.mark.parametrize(
@@ -144,6 +151,10 @@ def test_standalone_check_rejects_records_about_their_source(text):
         "In Rust's Pin API, what problem does Pin<&mut T> solve for self-referential futures?",
         "Summarize the following text about Tokio's scheduler: workers steal tasks ...",
         "Given a struct that is !Unpin, how do you safely project a pinned field?",
+        "The source provides a constant voltage, and the material does not conduct it.",
+        "The text is encoded as UTF-8, and the building material does not explain its age.",
+        "How do you select the rows from table 1 that are not in table 2?",
+        "The figure 8 knot is tied in 3 steps.",
     ],
 )
 def test_standalone_check_accepts_self_contained_records(text):
