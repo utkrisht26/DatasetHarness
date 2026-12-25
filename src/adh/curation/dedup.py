@@ -15,6 +15,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, replace
 
+from adh.overlap import OverlapIndex
 from adh.provenance import sha256_hex
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,7 @@ class DedupIndex:
         self._lsh = None
         self._cluster_of: dict[int, str] = {}
         self._reps: list[tuple[frozenset[str], str]] = []  # pure-Python fallback
+        self._reps_with = OverlapIndex()
         if deduper.method != "exact":
             try:
                 from datasketch import MinHash, MinHashLSH
@@ -117,11 +119,13 @@ class DedupIndex:
 
     def _add_pure(self, text: str) -> DedupAssignment:
         shingles = word_ngrams(text, self._d.ngram)
-        for rep_sh, cid in self._reps:
-            if shingles and jaccard(shingles, rep_sh) >= self._d.jaccard:
+        for n in self._reps_with.near(shingles, self._d.jaccard) if shingles else ():
+            rep_sh, cid = self._reps[n]
+            if jaccard(shingles, rep_sh) >= self._d.jaccard:
                 return DedupAssignment(cid, True)
         cid = f"clu-{sha256_hex(text)[:12]}"
         self._reps.append((shingles, cid))
+        self._reps_with.add(shingles)
         return DedupAssignment(cid, False)
 
 
@@ -132,4 +136,5 @@ def word_ngrams(text: str, n: int) -> frozenset[str]:
 
 
 def jaccard(a: frozenset[str], b: frozenset[str]) -> float:
-    return len(a & b) / len(a | b) if a or b else 0.0
+    shared = len(a & b)
+    return shared / (len(a) + len(b) - shared) if a or b else 0.0

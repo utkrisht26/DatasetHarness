@@ -28,6 +28,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from adh.overlap import OverlapIndex
+
 from .dedup import jaccard, word_ngrams
 
 logger = logging.getLogger(__name__)
@@ -56,6 +58,9 @@ class Decontaminator:
     _index: set[str] = field(default_factory=set)
     # per held-out span: (normalized token set, contiguous n-gram set)
     _ref_spans: list[tuple[frozenset[str], frozenset[str]]] = field(default_factory=list)
+    # which spans hold a word, and which an n-gram
+    _with_word: OverlapIndex = field(default_factory=OverlapIndex, repr=False)
+    _with_gram: OverlapIndex = field(default_factory=OverlapIndex, repr=False)
 
     @property
     def active(self) -> bool:
@@ -93,7 +98,10 @@ class Decontaminator:
         if not tokens:
             return
         self._index |= word_ngrams(text, self.ngram)
-        self._ref_spans.append((frozenset(tokens), word_ngrams(text, self.paraphrase_ngram)))
+        span = frozenset(tokens), word_ngrams(text, self.paraphrase_ngram)
+        self._ref_spans.append(span)
+        self._with_word.add(span[0])
+        self._with_gram.add(span[1])
 
     def contamination_reason(self, text: str) -> str | None:
         """Why the text is contaminated, or ``None`` — exact hit first, then gates."""
@@ -106,7 +114,10 @@ class Decontaminator:
             return None
         token_set = frozenset(tokens)
         cand_grams = word_ngrams(text, self.paraphrase_ngram)
-        for pos, (ref_tokens, ref_grams) in enumerate(self._ref_spans):
+        similar = self._with_word.near(token_set, self.paraphrase_jaccard)
+        copied = self._with_gram.near(cand_grams, self.paraphrase_overlap)
+        for pos in sorted({*similar, *copied}):
+            ref_tokens, ref_grams = self._ref_spans[pos]
             similarity = jaccard(token_set, ref_tokens)
             if similarity >= self.paraphrase_jaccard:
                 return (
