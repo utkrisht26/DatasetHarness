@@ -29,6 +29,8 @@ TELEMETRY_SCHEMA_VERSION = 1
 MAX_ATTRIBUTE_STRING = 2_000
 MAX_ATTRIBUTE_ITEMS = 50
 
+# How every line starts, so that a poll for new events need not parse the old ones.
+_SEQUENCE_RE = re.compile(rb'\{"schema_version":\d+,"sequence":(\d+),')
 _SENSITIVE_KEY = re.compile(
     r"(?:api[-_]?key|authorization|cookie|credential|password|secret|token)$",
     re.IGNORECASE,
@@ -249,11 +251,14 @@ def read_telemetry(
         return []
     events: list[dict[str, Any]] = []
     try:
-        with path.open(encoding="utf-8") as stream:
+        with path.open("rb") as stream:
             for line in stream:
+                start = _SEQUENCE_RE.match(line)
+                if start and int(start[1]) <= after_sequence:
+                    continue
                 try:
                     event = json.loads(line)
-                except json.JSONDecodeError:
+                except ValueError:  # cut short by a kill, maybe within a character
                     continue
                 if int(event.get("sequence", 0)) <= after_sequence:
                     continue
