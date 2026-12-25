@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -101,6 +102,18 @@ def test_budget_counts_previously_staged_jobs(tmp_path):
 
     with pytest.raises(StorageBudgetExceeded):
         store.stage("job2", _write_src(tmp_path, data, name="b.mp4"))
+
+
+def test_budget_adds_up_without_reading_the_folder_for_every_asset(tmp_path, monkeypatch):
+    store = _store(tmp_path, max_bytes=3000)
+    store.stage("job1", b"a" * 1000, ext="png")
+    monkeypatch.setattr(Path, "rglob", lambda *_: pytest.fail("counted every file again"))
+
+    store.stage("job1", b"a" * 1000, ext="png")  # the same bytes take no more room
+    store.stage("job1", b"b" * 1000, ext="png")
+    store.stage("job1", b"c" * 1000, ext="png")
+    with pytest.raises(StorageBudgetExceeded):
+        store.stage("job1", b"d", ext="png")
 
 
 def test_budget_ignores_what_a_killed_download_left(tmp_path):
