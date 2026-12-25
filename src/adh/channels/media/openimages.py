@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ._http import file_bytes, new_client, user_cache_dir
+from ._http import HttpDownloads, user_cache_dir
 from .provider import MediaHit
 
 logger = logging.getLogger(__name__)
@@ -42,7 +42,7 @@ _MAX_TAGS = 12
 
 
 @dataclass
-class OpenImagesProvider:
+class OpenImagesProvider(HttpDownloads):
     """Image search by human-verified label over a local copy of the Open Images index.
 
     By default every content word of the query must be covered, so "Eiffel tower" finds
@@ -90,10 +90,6 @@ class OpenImagesProvider:
             return [self._hit(db, image_id) for image_id in ranked[:limit]]
         finally:
             db.close()
-
-    def download(self, hit: MediaHit) -> Iterable[bytes]:
-        with self._http().stream("GET", hit.download_url) as response:
-            yield from file_bytes(response)
 
     # ------------------------------------------------------------------ mapping
     @staticmethod
@@ -194,11 +190,6 @@ class OpenImagesProvider:
         with self._http().stream("GET", url) as response:
             response.raise_for_status()
             yield from csv.DictReader(response.iter_lines())
-
-    def _http(self):
-        if self.client is None:
-            self.client = new_client()
-        return self.client
 
 
 def _words(text: str) -> frozenset[str]:

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 from .decontam import Decontaminator
-from .dedup import DedupAssignment, Deduper, dedupe
+from .dedup import DedupAssignment, Deduper
 from .format import assign_split, build_record, dead_letter_row
 from .pii import ConfigurationError, PIIEntity, PIIRedactor, PresidioRedactor, resolve_redactor
 
 __all__ = [
     "Deduper",
     "DedupAssignment",
-    "dedupe",
     "Decontaminator",
     "assign_split",
     "build_record",

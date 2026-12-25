@@ -155,20 +155,14 @@ def emit_docs(spec, *, stats: dict, files: list[str], out_dir: str | Path) -> li
     """Write datasheet.md + croissant.json + README.md; returns the paths written."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    written: list[Path] = []
-
-    datasheet = out / "datasheet.md"
-    datasheet.write_text(datasheet_md(spec, stats), encoding="utf-8")
-    written.append(datasheet)
-
-    croissant = out / "croissant.json"
-    croissant.write_text(json.dumps(croissant_json(spec, files, stats), indent=2), encoding="utf-8")
-    written.append(croissant)
-
-    card = out / "README.md"
-    card.write_text(dataset_card_md(spec, stats), encoding="utf-8")
-    written.append(card)
-    return written
+    contents = {
+        "datasheet.md": datasheet_md(spec, stats),
+        "croissant.json": json.dumps(croissant_json(spec, files, stats), indent=2),
+        "README.md": dataset_card_md(spec, stats),
+    }
+    for name, content in contents.items():
+        (out / name).write_text(content, encoding="utf-8")
+    return [out / name for name in contents]
 
 
 _MIME_BY_SUFFIX = {
@@ -191,7 +185,5 @@ def _fmt(filename: str) -> str:
 
 
 def _size_bucket(n: int) -> str:
-    for bound, label in ((1_000, "n<1K"), (10_000, "1K<n<10K"), (100_000, "10K<n<100K")):
-        if n < bound:
-            return label
-    return "100K<n<1M"
+    buckets = {1_000: "n<1K", 10_000: "1K<n<10K", 100_000: "10K<n<100K", 1_000_000: "100K<n<1M"}
+    return next((label for bound, label in buckets.items() if n < bound), "1M<n<10M")

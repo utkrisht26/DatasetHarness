@@ -66,10 +66,7 @@ class CompositeMediaProvider:
 
     @property
     def supported_media_types(self) -> frozenset[str]:
-        out: frozenset[str] = frozenset()
-        for provider in self.providers:
-            out = out | frozenset(getattr(provider, "supported_media_types", frozenset()))
-        return out
+        return frozenset().union(*map(_types_of, self.providers))
 
     def for_job(self, spec: JobSpec) -> CompositeMediaProvider:
         """The same backends, each narrowed to the job, without those that have nothing for it.
@@ -144,8 +141,7 @@ class CompositeMediaProvider:
         return merged
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:
-        key = _url_key(hit.download_url)
-        owner = self._owner_by_url.get(key)
+        owner = self._owner_by_url.get(_url_key(hit.download_url))
         if owner is None:
             raise ValueError(
                 f"no owning provider for {hit.media_id!r} ({hit.download_url!r}) — "

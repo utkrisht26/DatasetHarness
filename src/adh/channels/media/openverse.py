@@ -86,7 +86,7 @@ class OpenverseImageProvider:
     _exhausted: str = field(default="", init=False, repr=False, compare=False)
 
     @classmethod
-    def from_env(cls) -> "OpenverseImageProvider":
+    def from_env(cls) -> OpenverseImageProvider:
         """Keyless by default; ``OPENVERSE_API_KEY`` raises the rate limits."""
         return cls(
             api_key=get_settings().openverse_api_key_value,
@@ -161,8 +161,7 @@ class OpenverseImageProvider:
         return self.cache_dir / f"{hashlib.sha256(query.encode()).hexdigest()[:24]}.json"
 
     def download(self, hit: MediaHit) -> Iterable[bytes]:
-        client = self._client_for_call()
-        with client.stream(hit.download_url) as response:
+        with self._client_for_call().stream(hit.download_url) as response:
             yield from file_bytes(response)
 
     # ------------------------------------------------------------------ map

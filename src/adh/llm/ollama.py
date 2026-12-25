@@ -40,7 +40,7 @@ def is_ollama_id(model_id: str) -> bool:
     return model_id.strip().lower().startswith(OLLAMA_PREFIX)
 
 
-def build_ollama_model(model_id: str, **kwargs: Any) -> "BaseChatModel":
+def build_ollama_model(model_id: str, **kwargs: Any) -> BaseChatModel:
     """Chat model for an ``ollama:<model>`` id; accepts the harness's common params."""
     try:
         from langchain_ollama import ChatOllama

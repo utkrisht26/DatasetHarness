@@ -26,16 +26,6 @@ from adh.media.probe import MediaProbeError, probe_media
 
 logger = logging.getLogger(__name__)
 
-_HASH_CHUNK = 1 << 16
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        while chunk := fh.read(_HASH_CHUNK):
-            digest.update(chunk)
-    return digest.hexdigest()
-
 
 def _bound_fail(detail: str) -> VerifierResult:
     return VerifierResult(passed=False, detail=detail)
@@ -56,7 +46,8 @@ def check_media(request, config: dict) -> VerifierResult:
             return _bound_fail(f"staged clip missing: {staged_path}")
 
         expected_sha = media.get("sha256")
-        actual_sha = _sha256_file(clip)
+        with clip.open("rb") as file:
+            actual_sha = hashlib.file_digest(file, "sha256").hexdigest()
         if not expected_sha or actual_sha != expected_sha:
             return _bound_fail(
                 f"sha256 mismatch: manifest {expected_sha!r} vs staged {actual_sha!r}"

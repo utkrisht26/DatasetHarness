@@ -12,7 +12,6 @@ from adh.discovery import (
     AutoApprover,
     CallbackApprover,
     SourceDiscoveryAgent,
-    ThresholdApprover,
     apply_decision,
     render_plan,
 )
@@ -273,11 +272,10 @@ def test_auto_approver_approves_all(minimal_spec_dict):
     assert len(approved.sources) == len(plan.sources)
 
 
-def test_threshold_approver_filters(minimal_spec_dict):
+def test_approving_nothing_leaves_no_sources(minimal_spec_dict):
     agent = SourceDiscoveryAgent(registry=registry_with_rust(), search=search_with_rust())
     plan = agent.discover(make_spec(minimal_spec_dict), DUMMY_PATH)
-    decision = ThresholdApprover(min_score=99.0).review(plan)  # impossible bar
-    approved = apply_decision(plan, decision)
+    approved = apply_decision(plan, ApprovalDecision(approved_source_ids=frozenset()))
     assert approved.sources == ()
 
 

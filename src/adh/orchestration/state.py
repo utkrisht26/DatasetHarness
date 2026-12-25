@@ -12,9 +12,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
 
 from .limits import RunMetrics
 
@@ -63,7 +63,7 @@ class JobState:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "JobState":
+    def from_dict(cls, data: dict) -> JobState:
         return cls(
             job_id=data["job_id"],
             completed_source_ids=set(data.get("completed_source_ids", [])),

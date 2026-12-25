@@ -21,7 +21,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only (avoids a runtime import cyc
     from adh.channels.web.app import CrawlServiceApp
 
 
-def build_crawl_router(service: "CrawlServiceApp") -> APIRouter:
+def build_crawl_router(service: CrawlServiceApp) -> APIRouter:
     """All crawl endpoints over one shared :class:`CrawlServiceApp`."""
     router = APIRouter(tags=["crawl"])
 

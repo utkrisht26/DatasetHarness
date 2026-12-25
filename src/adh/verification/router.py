@@ -30,7 +30,6 @@ from adh.llm.vision import UnreadableMediaError
 
 from .jury import (
     DEFAULT_DIMENSIONS,
-    DEFAULT_RUBRIC,
     HeuristicJudge,
     JudgePanel,
     accepts_argument,
@@ -57,7 +56,7 @@ class VerificationRouter:
     def __post_init__(self) -> None:
         self.judge = self.judge or HeuristicJudge()
         if not self.rubric:
-            self.rubric = self._load_rubric() or DEFAULT_RUBRIC
+            self.rubric = self._load_rubric()
         # Ask the judges for the dimensions the rubric defines, so every requested
         # score has a definition. Explicitly passed dimensions win.
         if self.dimensions == DEFAULT_DIMENSIONS:
@@ -84,23 +83,22 @@ class VerificationRouter:
         tier = candidate.verifiability_tier
         if tier == VerifiabilityTier.HARD:
             return self._gate(candidate)
-        if tier == VerifiabilityTier.HYBRID:
-            if not self.verifier_hook:
-                # The gate is a cost optimization for hybrid, not a requirement: when
-                # the record schema carries no x-verifier (e.g. plain-text records),
-                # degrade to jury-only rather than rejecting every candidate.
-                if not self._gate_degraded:
-                    self._gate_degraded = True
-                    logger.warning(
-                        "tier-3 verification has no x-verifier hook; skipping the "
-                        "deterministic gate and grading with the jury alone"
-                    )
-                return self._jury(candidate, earlier=earlier)
+        verifier_result = None
+        if tier == VerifiabilityTier.HYBRID and self.verifier_hook:
             gate = self._gate(candidate)
             if gate.dropped:
                 return gate
-            return self._jury(candidate, verifier_result=gate.verifier_result, earlier=earlier)
-        return self._jury(candidate, earlier=earlier)
+            verifier_result = gate.verifier_result
+        elif tier == VerifiabilityTier.HYBRID and not self._gate_degraded:
+            # The gate is a cost optimization for hybrid, not a requirement: when the
+            # record schema carries no x-verifier (e.g. plain-text records), degrade to
+            # jury-only rather than rejecting every candidate.
+            self._gate_degraded = True
+            logger.warning(
+                "tier-3 verification has no x-verifier hook; skipping the "
+                "deterministic gate and grading with the jury alone"
+            )
+        return self._jury(candidate, verifier_result=verifier_result, earlier=earlier)
 
     def check_asset(self, asset: Candidate) -> Verdict | None:
         """The deterministic gate on its own, or ``None`` when the job has no gate.
@@ -138,9 +136,8 @@ class VerificationRouter:
         min_score = self.spec.judge_config.min_score if self.spec.judge_config else 3.5
         extras = {}
         if candidate.media is None:  # two cheap questions first
-            unwanted = None
-            if hasattr(self.judge, "off_topic"):
-                unwanted = self.judge.off_topic(self.spec.description, candidate.input)
+            off_topic = getattr(self.judge, "off_topic", None)
+            unwanted = off_topic and off_topic(self.spec.description, candidate.input)
             if not unwanted and earlier and hasattr(self.judge, "repeats"):
                 unwanted = self.judge.repeats(candidate.input, earlier)
             if unwanted:
@@ -181,22 +178,10 @@ class VerificationRouter:
         """The rubric file's text. A missing file raises: grading by other criteria than
         the ones the spec names would go unnoticed."""
         cfg = self.spec.judge_config
-        ref = getattr(cfg, "rubric_ref", None) if cfg else None
-        if not ref:
+        if not cfg or not cfg.rubric_ref:
             return ""
-        path = Path(ref)
-        if not path.is_absolute() and self.base_dir is not None:
-            path = self.base_dir / path
+        path = Path(self.base_dir or "", cfg.rubric_ref)
         try:
             return path.read_text(encoding="utf-8")
         except OSError as exc:
             raise JobSpecError(f"judge_config.rubric_ref cannot be read: {path} ({exc})") from exc
-
-
-def build_router(
-    spec: JobSpec,
-    *,
-    verifier_hook: dict | None = None,
-    judge: JudgePanel | None = None,
-) -> VerificationRouter:
-    return VerificationRouter(spec=spec, verifier_hook=verifier_hook, judge=judge)

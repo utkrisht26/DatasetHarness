@@ -62,7 +62,7 @@ adh serve --runs-dir ./runs                      # API for the frontend
 ### Tests / quality
 - ~690 test functions under `tests/`; full suite green (`uv run pytest -q`, ~1 min), ruff check + ruff format clean, pre-commit hooks installed
 - The suite is **hermetic**: an autouse fixture in `tests/conftest.py` disables `.env` loading, strips `ADH_*` and provider-key variables, and swaps live discovery ports (Tavily / HF Hub) for in-memory stubs. Tests that need configuration set it with `monkeypatch.setenv`.
-- **CI:** `.github/workflows/ci.yml` runs pre-commit (ruff + file hygiene) and the full test suite on every PR and on pushes to `main`. It installs every extra except `evals` and `webvideo`, plus spaCy's `en_core_web_lg` for Presidio.
+- **CI:** `.github/workflows/ci.yml` runs pre-commit (ruff + file hygiene) and the full test suite on every PR and on pushes to `main`. It installs every extra except `webvideo`, plus spaCy's `en_core_web_lg` for Presidio.
 
 ### Live end-to-end runs that worked
 | Run | Result |

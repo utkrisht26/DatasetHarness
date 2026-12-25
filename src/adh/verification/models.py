@@ -16,7 +16,6 @@ from adh.contract import VerifierResult
 STAGE_QUALITY = "quality"
 STAGE_VERIFIER = "verifier"
 STAGE_JURY = "jury"
-STAGE_PASSED = "passed"
 
 
 @dataclass(frozen=True)
@@ -46,7 +45,7 @@ class Verdict:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Verdict":
+    def from_dict(cls, data: dict) -> Verdict:
         vr = data.get("verifier_result")
         return cls(
             kept=bool(data["kept"]),

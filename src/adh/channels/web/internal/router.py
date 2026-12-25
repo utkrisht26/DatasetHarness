@@ -16,8 +16,8 @@ Control surface (doc §2.3):
 * **Queue Flush (primary):** the per-page ``on_result`` hook is the saturation stop —
   when the agent's coverage map says "saturated", the hook returns ``False`` and the
   router drains the remaining frontier *without* crawling it.
-* **Per-job cancellation (optional):** :meth:`cancel` / :meth:`flush_aspect` set a job's
-  cancel flag from any thread, killing its pending frontier by id / aspect.
+* **Cancellation (optional):** :meth:`flush_aspect` sets the cancel flag of every job
+  serving an aspect, from any thread, killing its pending frontier.
 
 It runs its coordinator coroutine on the *service's* event loop (one loop, one browser,
 one semaphore) via ``service.run_coroutine`` — never its own.
@@ -26,21 +26,26 @@ one semaphore) via ``service.run_coroutine`` — never its own.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import threading
+import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
-from typing import Callable, Protocol
+from typing import Protocol
 
 from adh.junk import is_junk_url
 from adh.provenance import approx_token_count
 
 from .contracts import CrawlRequest, CrawlResponse
-from .policy import FrontierPolicy
+from .policy import FrontierPolicy, in_other_locale
 
 logger = logging.getLogger(__name__)
 
 # Returns True to keep crawling, False to request a Queue Flush for this job.
 OnResult = Callable[[CrawlResponse], bool]
+# Told of every step: the event, the URL it is about, and its details.
+OnEvent = Callable[[str, str, dict], None]
 
 # Priority given to the seed so it is always crawled before any scored outlink.
 _SEED_PRIORITY = -2.0
@@ -53,16 +58,7 @@ class _ServiceLike(Protocol):
     def run_coroutine(self, coro): ...
 
 
-@dataclass
-class _JobHandle:
-    """Live state for one in-flight deep-crawl job."""
-
-    job_id: str
-    aspect_id: str | None
-    cancelled: bool = field(default=False)
-
-
-@dataclass
+@dataclass(eq=False)  # one job is only ever equal to itself, so jobs can sit in a set
 class _Job:
     """Per-job working state, threaded through the worker coroutines."""
 
@@ -70,9 +66,11 @@ class _Job:
     max_pages: int
     on_result: OnResult | None
     policy: FrontierPolicy
-    handle: _JobHandle
-    frontier: "asyncio.PriorityQueue[tuple[float, int, CrawlRequest]]"
     seen: set[str]
+    frontier: asyncio.PriorityQueue[tuple[float, int, CrawlRequest]] = field(
+        default_factory=asyncio.PriorityQueue
+    )
+    cancelled: bool = False
     # Post-fetch dedup on the *resolved* URL: two requested URLs can redirect to the
     # same page, which pre-fetch dedup (requested URL) cannot see.
     seen_final: set[str] = field(default_factory=set)
@@ -83,13 +81,20 @@ class _Job:
     max_depth: int = 2
     fetches: int = 0
     results: list[CrawlResponse] = field(default_factory=list)
-    _counter: int = 0
-    on_event: Callable[[str, str, dict], None] | None = None
+    on_event: OnEvent | None = None
+    # Monotonic tiebreaker so equal-priority items keep FIFO order.
+    _seq: Iterator[int] = field(default_factory=itertools.count)
 
-    def next_seq(self) -> int:
-        """Monotonic tiebreaker so equal-priority items keep FIFO order."""
-        self._counter += 1
-        return self._counter
+    def enqueue(self, priority: float, request: CrawlRequest) -> None:
+        self.frontier.put_nowait((priority, next(self._seq), request))
+
+    def emit(self, event: str, url: str, **data) -> None:
+        if self.on_event is not None:
+            self.on_event(event, url, data)
+
+    @property
+    def full(self) -> bool:
+        return len(self.results) >= self.max_pages
 
 
 class CrawlRouter:
@@ -99,9 +104,8 @@ class CrawlRouter:
         self._service = service
         self._workers = max(1, workers)
         self._max_depth = max(0, max_depth)
-        self._jobs: dict[str, _JobHandle] = {}
-        self._jobs_lock = threading.Lock()  # cancel() may be called cross-thread
-        self._counter = 0
+        self._jobs: set[_Job] = set()
+        self._jobs_lock = threading.Lock()  # flush_aspect() may be called cross-thread
 
     # ------------------------------------------------------------------ sync API
     def run_job(
@@ -114,7 +118,7 @@ class CrawlRouter:
         on_result: OnResult | None = None,
         policy: FrontierPolicy | None = None,
         timeout: float | None = None,
-        on_event: Callable[[str, str, dict], None] | None = None,
+        on_event: OnEvent | None = None,
     ) -> list[CrawlResponse]:
         """Run one deep-crawl job to completion (or flush) and return its pages.
 
@@ -125,70 +129,33 @@ class CrawlRouter:
         leaves only the ``max_pages`` kept-results cap. ``max_depth`` overrides the
         router's default depth bound for this job.
         """
-        future = self._service.run_coroutine(
-            self._run_job(
-                seed,
-                max_pages=max_pages,
-                max_fetches=max_fetches,
-                max_depth=self._max_depth if max_depth is None else max(0, max_depth),
-                on_result=on_result,
-                policy=policy or FrontierPolicy(),
-                on_event=on_event,
-            )
-        )
-        return future.result(timeout=timeout)
-
-    # ------------------------------------------------------------------ control API
-    def cancel(self, job_id: str) -> bool:
-        """Cancel a job's pending frontier by id. Returns False if unknown/done."""
-        with self._jobs_lock:
-            handle = self._jobs.get(job_id)
-            if handle is None:
-                return False
-            handle.cancelled = True
-            return True
-
-    def flush_aspect(self, aspect_id: str) -> int:
-        """Cancel every in-flight job serving ``aspect_id``. Returns how many."""
-        with self._jobs_lock:
-            matched = [h for h in self._jobs.values() if h.aspect_id == aspect_id]
-            for h in matched:
-                h.cancelled = True
-        return len(matched)
-
-    def flush(self) -> int:
-        """Cancel all in-flight jobs (hard stop). Returns how many."""
-        with self._jobs_lock:
-            handles = list(self._jobs.values())
-            for h in handles:
-                h.cancelled = True
-        return len(handles)
-
-    # ------------------------------------------------------------------ async core
-    async def _run_job(
-        self,
-        seed: CrawlRequest,
-        *,
-        max_pages: int,
-        max_fetches: int | None,
-        max_depth: int,
-        on_result: OnResult | None,
-        policy: FrontierPolicy,
-        on_event: Callable[[str, str, dict], None] | None = None,
-    ) -> list[CrawlResponse]:
+        policy = policy or FrontierPolicy()
         job = _Job(
             seed=seed,
             max_pages=max_pages,
             max_fetches=max_fetches,
-            max_depth=max_depth,
+            max_depth=self._max_depth if max_depth is None else max(0, max_depth),
             on_result=on_result,
             policy=policy,
-            handle=self._register(seed),
-            frontier=asyncio.PriorityQueue(),
             seen={policy.dedup_key(seed.url)},
             on_event=on_event,
         )
-        job.frontier.put_nowait((_SEED_PRIORITY, job.next_seq(), seed))
+        job.enqueue(_SEED_PRIORITY, seed)
+        return self._service.run_coroutine(self._run(job)).result(timeout=timeout)
+
+    # ------------------------------------------------------------------ control API
+    def flush_aspect(self, aspect_id: str) -> int:
+        """Cancel every in-flight job serving ``aspect_id``. Returns how many."""
+        with self._jobs_lock:
+            matched = [job for job in self._jobs if job.seed.aspect_id == aspect_id]
+            for job in matched:
+                job.cancelled = True
+        return len(matched)
+
+    # ------------------------------------------------------------------ async core
+    async def _run(self, job: _Job) -> list[CrawlResponse]:
+        with self._jobs_lock:
+            self._jobs.add(job)
 
         async def worker() -> None:
             while True:
@@ -201,7 +168,7 @@ class CrawlRouter:
                     job.frontier.task_done()
 
         # More workers than pages wanted would load pages that are thrown away.
-        n_workers = max(1, min(self._workers, max_pages))
+        n_workers = max(1, min(self._workers, job.max_pages))
         tasks = [asyncio.create_task(worker()) for _ in range(n_workers)]
         try:
             await job.frontier.join()
@@ -209,22 +176,20 @@ class CrawlRouter:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-            self._unregister(job.handle.job_id)
+            with self._jobs_lock:
+                self._jobs.discard(job)
         return job.results[: job.max_pages]
 
     async def _process(self, job: _Job, req: CrawlRequest) -> None:
         """Crawl one frontier item, gate it on relevance, and expand its outlinks."""
         # Queue Flush: once cancelled or a budget is met, drain without crawling.
-        if job.handle.cancelled or len(job.results) >= job.max_pages:
+        if job.cancelled or job.full:
             return
         if job.max_fetches is not None and job.fetches >= job.max_fetches:
             logger.debug("fetch budget reached (%d); draining frontier", job.max_fetches)
             return
         job.fetches += 1
-        if job.on_event:
-            job.on_event("running", req.url, {"depth": req.depth})
-        import time
-
+        job.emit("running", req.url, depth=req.depth)
         fetched_at = time.time()
         resp = await self._service.acrawl(req)
         resp = replace(resp, depth=req.depth, fetched_at=fetched_at)
@@ -232,17 +197,12 @@ class CrawlRouter:
             logger.debug("crawl error for %s: %s", req.url, resp.error)
             if "robots.txt" in resp.error.lower():
                 # A robots.txt refusal is the crawler obeying the site, not a failure.
-                if job.on_event:
-                    job.on_event(
-                        "pruned", req.url, {"reason": "blocked by robots.txt", "depth": req.depth}
-                    )
-                return
-            if job.on_event:
-                job.on_event("failed", req.url, {"error": resp.error, "depth": req.depth})
+                job.emit("pruned", req.url, reason="blocked by robots.txt", depth=req.depth)
+            else:
+                job.emit("failed", req.url, error=resp.error, depth=req.depth)
             return
         if not resp.markdown.strip():
-            if job.on_event:
-                job.on_event("pruned", req.url, {"reason": "empty content", "depth": req.depth})
+            job.emit("pruned", req.url, reason="empty content", depth=req.depth)
             return
         # Redirect dedup: drop a page whose resolved URL we already fetched (and stop
         # links to it from re-entering the frontier). Runs before the judge so
@@ -250,16 +210,13 @@ class CrawlRouter:
         final_key = job.policy.dedup_key(resp.final_url or resp.url)
         if final_key in job.seen_final:
             logger.debug("dropped redirect-duplicate of %s: %s", resp.final_url, req.url)
-            if job.on_event:
-                job.on_event(
-                    "pruned",
-                    req.url,
-                    {
-                        "reason": "redirect duplicate",
-                        "final_url": resp.final_url,
-                        "depth": req.depth,
-                    },
-                )
+            job.emit(
+                "pruned",
+                req.url,
+                reason="redirect duplicate",
+                final_url=resp.final_url,
+                depth=req.depth,
+            )
             return
         job.seen_final.add(final_key)
         job.seen.add(final_key)
@@ -278,24 +235,14 @@ class CrawlRouter:
                     job.policy.content_threshold,
                     req.url,
                 )
-                if job.on_event:
-                    judge_name = (
-                        "bm25"
-                        if "Bm25" in job.policy.judge.__class__.__name__
-                        else "llm"
-                        if "Llm" in job.policy.judge.__class__.__name__
-                        else "keep_all"
-                    )
-                    job.on_event(
-                        "dropped",
-                        req.url,
-                        {
-                            "judge": judge_name,
-                            "score": relevance,
-                            "threshold": job.policy.content_threshold,
-                            "depth": req.depth,
-                        },
-                    )
+                job.emit(
+                    "dropped",
+                    req.url,
+                    judge=job.policy.judge.name,
+                    score=relevance,
+                    threshold=job.policy.content_threshold,
+                    depth=req.depth,
+                )
                 return  # drop the page and do not expand its links
         resp = replace(resp, relevance_score=relevance)
         # Thin-content gate: too little text to ground on, but navigation pages are how the
@@ -304,91 +251,54 @@ class CrawlRouter:
         if job.policy.min_content_tokens > 0:
             n_tokens = approx_token_count(resp.markdown)
             if n_tokens < job.policy.min_content_tokens:
-                if job.on_event:
-                    job.on_event(
-                        "pruned",
-                        req.url,
-                        {"reason": "thin content", "tokens": n_tokens, "depth": req.depth},
-                    )
-                if req.depth < job.max_depth and len(job.results) < job.max_pages:
-                    self._enqueue_outlinks(job, req, resp)
+                job.emit("pruned", req.url, reason="thin content", tokens=n_tokens, depth=req.depth)
+                self._enqueue_outlinks(job, req, resp)
                 return
-        if len(job.results) >= job.max_pages:  # a peer worker may have filled it
+        if job.full:  # a peer worker may have filled it
             return
         job.results.append(resp)
-        if job.on_event:
-            job.on_event(
-                "kept",
-                req.url,
-                {"score": relevance, "depth": req.depth, "license": resp.license_hint},
+        job.emit("kept", req.url, score=relevance, depth=req.depth, license=resp.license_hint)
+        if job.on_result is not None and not job.on_result(resp):
+            job.cancelled = True  # saturation -> flush this job's frontier
+            job.emit(
+                "saturated",
+                resp.final_url or resp.url,
+                reason="coverage saturated",
+                depth=req.depth,
             )
-        keep = job.on_result(resp) if job.on_result is not None else True
-        if not keep:
-            job.handle.cancelled = True  # saturation -> flush this job's frontier
-            if job.on_event:
-                job.on_event(
-                    "saturated",
-                    resp.final_url or resp.url,
-                    {"reason": "coverage saturated", "depth": req.depth},
-                )
             return
-        if req.depth < job.max_depth and len(job.results) < job.max_pages:
-            self._enqueue_outlinks(job, req, resp)
+        self._enqueue_outlinks(job, req, resp)
 
     # ------------------------------------------------------------------ frontier
     def _enqueue_outlinks(self, job: _Job, parent: CrawlRequest, resp: CrawlResponse) -> None:
         """Score each outlink; enqueue the eligible ones, best (highest score) first."""
+        if parent.depth >= job.max_depth or job.full:
+            return
         policy = job.policy
+        depth = parent.depth + 1
         scores = policy.url_scorer.score_page(resp.links)
         for link, score in zip(resp.links, scores, strict=True):
             key = policy.dedup_key(link.url)
             if key in job.seen:
                 continue
             if not policy.link_filter(link.url, job.seed):
-                if job.on_event:
+                if is_junk_url(link.url, keywords=job.seed.keywords):
+                    reason = "junk source"
+                elif in_other_locale(link.url, job.seed.allowed_locales):
+                    reason = "locale filter"
+                else:
                     reason = "domain filter"
-                    if is_junk_url(link.url, keywords=job.seed.keywords):
-                        reason = "junk source"
-                    elif job.seed.allowed_locales:
-                        import re
-                        from urllib.parse import urlparse
-
-                        segments = [s for s in urlparse(link.url).path.split("/") if s]
-                        if segments:
-                            lead = segments[0].lower()
-                            if re.match(r"^[a-z]{2}(-[a-z]{2,4})?$", lead) and lead not in [
-                                loc.lower() for loc in job.seed.allowed_locales
-                            ]:
-                                reason = "locale filter"
-                    job.on_event("pruned", link.url, {"reason": reason, "depth": parent.depth + 1})
+                job.emit("pruned", link.url, reason=reason, depth=depth)
                 continue
             if score < policy.url_threshold:
-                if job.on_event:
-                    job.on_event(
-                        "pruned",
-                        link.url,
-                        {
-                            "reason": "url scorer threshold",
-                            "score": score,
-                            "threshold": policy.url_threshold,
-                            "depth": parent.depth + 1,
-                        },
-                    )
+                job.emit(
+                    "pruned",
+                    link.url,
+                    reason="url scorer threshold",
+                    score=score,
+                    threshold=policy.url_threshold,
+                    depth=depth,
+                )
                 continue
             job.seen.add(key)
-            job.frontier.put_nowait(
-                (-score, job.next_seq(), replace(job.seed, url=link.url, depth=parent.depth + 1))
-            )
-
-    # ------------------------------------------------------------------ registry
-    def _register(self, seed: CrawlRequest) -> _JobHandle:
-        with self._jobs_lock:
-            self._counter += 1
-            job_id = f"job-{self._counter}"
-            handle = _JobHandle(job_id=job_id, aspect_id=seed.aspect_id)
-            self._jobs[job_id] = handle
-            return handle
-
-    def _unregister(self, job_id: str) -> None:
-        with self._jobs_lock:
-            self._jobs.pop(job_id, None)
+            job.enqueue(-score, replace(job.seed, url=link.url, depth=depth))

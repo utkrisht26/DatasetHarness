@@ -13,9 +13,12 @@ import time
 from collections.abc import Callable, Iterator
 from itertools import count
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from adh.net import ASSET_SECONDS, SourceExhaustedError, read_within
+
+if TYPE_CHECKING:
+    from .provider import MediaHit
 
 USER_AGENT = "adh-dataset-tool/0.1"
 MAX_WAIT_S = 60.0
@@ -25,8 +28,7 @@ _sleep = time.sleep  # indirection so tests can fast-forward the wait
 
 def user_cache_dir() -> Path:
     """Where downloads worth keeping between runs live (follows XDG_CACHE_HOME)."""
-    base = os.environ.get("XDG_CACHE_HOME")
-    return (Path(base) if base else Path.home() / ".cache") / "adh"
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache", "adh")
 
 
 def new_client(**kwargs: Any):
@@ -36,10 +38,8 @@ def new_client(**kwargs: Any):
         raise RuntimeError(
             "Live media sources require httpx; install with: pip install 'adh[media]'"
         ) from exc
-    kwargs.setdefault("timeout", 60.0)
-    kwargs.setdefault("follow_redirects", True)
     headers = {"User-Agent": USER_AGENT, **kwargs.pop("headers", {})}
-    return httpx.Client(headers=headers, **kwargs)
+    return httpx.Client(headers=headers, **{"timeout": 60.0, "follow_redirects": True, **kwargs})
 
 
 def get_json(
@@ -77,6 +77,21 @@ def file_bytes(response: Any) -> Iterator[bytes]:
     """A media file as it arrives, or the error that says why there is none."""
     response.raise_for_status()
     yield from read_within(response, ASSET_SECONDS)
+
+
+class HttpDownloads:
+    """For providers that need no key: one client, made when first used, and plain downloads."""
+
+    client: Any
+
+    def _http(self) -> Any:
+        if self.client is None:
+            self.client = new_client()
+        return self.client
+
+    def download(self, hit: MediaHit) -> Iterator[bytes]:
+        with self._http().stream("GET", hit.download_url) as response:
+            yield from file_bytes(response)
 
 
 def _retry_after(response: Any) -> float:

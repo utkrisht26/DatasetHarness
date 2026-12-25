@@ -58,18 +58,14 @@ def _targets_for(query: str, *, limit: int = 10, allow_ytsearch: bool = False) -
 
 def _progressive_mp4(formats: list[dict] | None) -> dict | None:
     """Highest-resolution progressive mp4 (audio+video), or None."""
-    best: dict | None = None
-    for fmt in formats or []:
-        if fmt.get("ext") != "mp4":
-            continue
-        if not fmt.get("acodec") or fmt.get("acodec") == "none":
-            continue
-        if not fmt.get("vcodec") or fmt.get("vcodec") == "none":
-            continue
-        height = fmt.get("height") or 0
-        if best is None or height > (best.get("height") or 0):
-            best = fmt
-    return best
+    progressive = [
+        f
+        for f in formats or []
+        if f.get("ext") == "mp4"
+        and (f.get("acodec") or "none") != "none"
+        and (f.get("vcodec") or "none") != "none"
+    ]
+    return max(progressive, key=lambda f: f.get("height") or 0, default=None)
 
 
 def _hit_from_info(info: dict) -> MediaHit:
@@ -108,7 +104,6 @@ class YtDlpMediaProvider:
 
     ydl_factory: Callable[[dict], Any] | None = None
     allow_ytsearch: bool = False
-    tmp_root: str | None = None
     supported_media_types: frozenset[str] = frozenset({"video"})
 
     # ------------------------------------------------------------------ port
@@ -150,21 +145,16 @@ class YtDlpMediaProvider:
         ``DownloadError`` (DRM refusal, no usable formats, dead extractor)
         propagates to the channel's per-asset guard — the loud-skip contract.
         """
-        tmpdir = (
-            Path(self.tmp_root) if self.tmp_root else Path(tempfile.mkdtemp(prefix="adh-ytdlp-"))
-        )
-        tmpdir.mkdir(parents=True, exist_ok=True)
-        factory = self._factory()
-        ydl = factory(self._ydl_opts(outtmpl_dir=tmpdir))
-        info = ydl.extract_info(hit.page_url, download=True)
-        filepath = _filepath_from(info, ydl)
-        try:
-            with filepath.open("rb") as fh:
-                while chunk := fh.read(_CHUNK_BYTES):
-                    yield chunk
-        finally:
-            with contextlib.suppress(OSError):
-                filepath.unlink(missing_ok=True)
+        with tempfile.TemporaryDirectory(prefix="adh-ytdlp-") as tmp:
+            ydl = self._factory()(self._ydl_opts(outtmpl_dir=Path(tmp)))
+            filepath = _filepath_from(ydl.extract_info(hit.page_url, download=True), ydl)
+            try:
+                with filepath.open("rb") as fh:
+                    while chunk := fh.read(_CHUNK_BYTES):
+                        yield chunk
+            finally:
+                with contextlib.suppress(OSError):
+                    filepath.unlink(missing_ok=True)
 
     # --------------------------------------------------------------- plumbing
     def _factory(self) -> Callable[[dict], Any]:

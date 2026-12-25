@@ -10,7 +10,7 @@ The contract's ``pii_policy`` (``redact`` | ``drop`` | ``allow``, default
 * ``allow`` — text ships unscanned (the spec author explicitly accepts it).
 
 Detection is Presidio-class NER, never bare regex: the production adapter wraps
-``presidio-analyzer``/``presidio-anonymizer`` as the lazy ``adh[pii]`` extra.
+``presidio-analyzer`` as the lazy ``adh[pii]`` extra.
 The posture is **fail-closed**: an *explicitly configured* drop/redact policy
 with the extra missing raises :class:`ConfigurationError` rather than shipping
 PII unenforced. Only the implicit contract default degrades loudly (warning +
@@ -91,14 +91,13 @@ class PIIRedactor(Protocol):
 
 
 def _import_presidio() -> None:
-    """Import the presidio extras, or raise ImportError naming how to get them."""
+    """Import the presidio extra, or raise ImportError naming how to get them."""
     try:
-        import presidio_anonymizer  # noqa: F401
         import presidio_analyzer  # noqa: F401
     except ImportError as exc:
         raise ImportError(
             "pii_policy enforcement requires the presidio extra "
-            "(pip install 'adh[pii]'): presidio-analyzer + presidio-anonymizer"
+            "(pip install 'adh[pii]'): presidio-analyzer"
         ) from exc
 
 
@@ -121,7 +120,7 @@ def resolve_redactor(
     not ``model_fields_set``, because persisted specs round-trip through a
     complete ``model_dump()`` that would mark every defaulted field as set.
     """
-    policy = getattr(spec, "pii_policy", None)
+    policy = spec.pii_policy
     if policy == "allow":
         return None
     if injected is not None:
@@ -135,7 +134,7 @@ def resolve_redactor(
                 "(pip install 'adh[pii]'); refusing to ship PII unenforced (fail-closed)"
             ) from exc
         message = (
-            f"pii policy '{policy}' (contract default) NOT enforced: the presidio "
+            "pii policy 'redact' (contract default) NOT enforced: the presidio "
             "extra is not installed (adh[pii]); proceeding without PII screening"
         )
         logger.warning(message)
@@ -173,22 +172,17 @@ class PresidioRedactor:
     ) -> None:
         _import_presidio()
         self._analyzer = _analyzer_engine()
-        self._entities = tuple(entities) if entities else DEFAULT_PII_ENTITIES
-        unknown = sorted(set(self._entities) - set(self._analyzer.get_supported_entities()))
+        self.entities = tuple(entities) if entities else DEFAULT_PII_ENTITIES
+        unknown = sorted(set(self.entities) - set(self._analyzer.get_supported_entities()))
         if unknown:
             raise ConfigurationError(f"unsupported PII entity type(s): {', '.join(unknown)}")
         self._threshold = score_threshold
-
-    @property
-    def entities(self) -> tuple[str, ...]:
-        """The entity types this redactor screens for."""
-        return self._entities
 
     def analyze(self, text: str) -> list[PIIEntity]:
         results = self._analyzer.analyze(
             text=text,
             language="en",
-            entities=list(self._entities),
+            entities=list(self.entities),
             score_threshold=self._threshold,
         )
         return [PIIEntity(r.entity_type, r.start, r.end, r.score) for r in results]

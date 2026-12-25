@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -26,7 +26,7 @@ from adh.discovery.agent import license_ok
 from adh.net import PoliteFetcher, SourceExhaustedError
 from adh.search import JsonCache
 
-from ._http import file_bytes, get_json, new_client, user_cache_dir
+from ._http import HttpDownloads, get_json, user_cache_dir
 from .openimages import FILLER, license_from_url, singular
 from .provider import MediaHit, within_limits
 
@@ -52,7 +52,7 @@ _WORD_RE = re.compile(r"\w+")
 
 
 @dataclass
-class InternetArchiveProvider:
+class InternetArchiveProvider(HttpDownloads):
     """Video search over the Flickr clips on archive.org."""
 
     client: Any = None
@@ -108,10 +108,6 @@ class InternetArchiveProvider:
                     break
         return hits[:limit]
 
-    def download(self, hit: MediaHit) -> Iterable[bytes]:
-        with self._http().stream("GET", hit.download_url) as response:
-            yield from file_bytes(response)
-
     # ------------------------------------------------------------------ requests
     def _matches(self, forms: Sequence[Sequence[str]]) -> list[dict]:
         """All clips on the subject.
@@ -154,11 +150,6 @@ class InternetArchiveProvider:
     def _get(self, url: str, **kwargs: Any) -> Any:
         self.pace.admit(url, respect_robots=False)  # an API; robots.txt speaks to crawlers
         return get_json(self._http(), url, **kwargs)
-
-    def _http(self):
-        if self.client is None:
-            self.client = new_client()
-        return self.client
 
     # ------------------------------------------------------------------ mapping
     def _hit(self, clip: dict) -> MediaHit | None:

@@ -18,7 +18,6 @@ import pytest
 from adh.contract import Record, SourceChannel, VerifiabilityTier
 from adh.delivery import (
     assert_publishable,
-    cosine_separation,
     emit_docs,
     evaluate_dataset,
     publish_dataset,
@@ -153,16 +152,6 @@ class FakeHubClient:
             )
         )
         return f"https://huggingface.co/{repo_type}s/{repo_id}/blob/main/{path_in_repo}"
-
-
-@dataclass
-class FakeRedactor:
-    """Redacts a canned token; residual = record whose text would change."""
-
-    marker: str = "555-0100"
-
-    def redact(self, text: str) -> str:
-        return text.replace(self.marker, "[REDACTED]")
 
 
 # --- publish_dataset ----------------------------------------------------------
@@ -364,7 +353,6 @@ def test_evaluate_metrics_math_on_synthetic_dataset(tmp_path):
     assert report.unknown_license_records == 1
     assert report.license_coverage == pytest.approx(6 / 7)
     assert report.schema_validation_pass_rate == pytest.approx(1.0)
-    assert report.pii_residual_count == 0
     assert report.warnings == ()
 
     lens = sorted(len(r.input) for r in _records())
@@ -393,20 +381,6 @@ def test_evaluate_schema_pass_rate_with_explicit_schema(tmp_path):
     assert report.schema_validation_pass_rate == pytest.approx(0.75)
     assert len(report.schema_failures) == 1
     assert "output" in report.schema_failures[0]
-
-
-def test_evaluate_pii_residuals_via_injected_redactor(tmp_path):
-    d = tmp_path / "pii"
-    d.mkdir()
-    rows = [
-        {"record_id": "a", "input": "call 555-0100", "output": "ok"},
-        {"record_id": "b", "input": "clean", "output": "fine"},
-        {"record_id": "c", "output": "id 555-0100 please"},
-    ]
-    (d / "train.jsonl").write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
-
-    assert evaluate_dataset(d, pii_redactor=FakeRedactor()).pii_residual_count == 2
-    assert evaluate_dataset(d).pii_residual_count == 0
 
 
 def test_evaluate_references_surface_contamination_residuals(tmp_path):
@@ -469,32 +443,6 @@ def test_report_renders_markdown_table(tmp_path):
     assert "duplicate_rate" in md
     assert "schema_validation_pass_rate" in md
     assert "contamination_residuals" in md
-
-
-# --- downstream-lift probe ----------------------------------------------------
-
-
-def test_cosine_separation_clusters_vs_random_pairs():
-    groups = {
-        "aspect_a": [[1.0, 0.0], [0.98, 0.19], [1.0, 0.05]],
-        "aspect_b": [[0.0, 1.0], [0.19, 0.98], [0.05, 1.0]],
-    }
-    separation = cosine_separation(groups, pairs_per_group=10, seed=0)
-    assert separation > 0.8  # within-aspect pairs ~cos 1, cross pairs ~cos 0
-
-
-def test_cosine_separation_degenerate_input_is_zero():
-    assert cosine_separation({"only": [[1.0, 0.0], [0.0, 1.0]]}) == 0.0
-    assert cosine_separation({}) == 0.0
-
-
-def test_embedding_lift_probe_requires_optional_extra(monkeypatch):
-    monkeypatch.setitem(sys.modules, "sentence_transformers", None)
-    from adh.delivery import EmbeddingLiftProbe
-
-    probe = EmbeddingLiftProbe(model_name="fake/model")
-    with pytest.raises(RuntimeError, match=r"adh\[evals\]"):
-        probe.measure({"a": ["one two", "three four"], "b": ["five six", "seven eight"]})
 
 
 # ------------------------------------------------- unknown-license publish gate

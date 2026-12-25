@@ -17,9 +17,7 @@ Two detection layers:
   sets near-identical. Below :data:`MIN_FUZZY_TOKENS` there is too little signal for
   reliable fuzzy matching, so only the exact index decides.
 
-Thresholds come from ``spec.dedup_policy`` when built via :meth:`from_spec`
-(``jaccard`` and ``ngram`` double as the paraphrase-gate knobs), else the documented
-:data:`DEFAULT_PARAPHRASE_*` defaults apply.
+The thresholds default to the documented :data:`DEFAULT_PARAPHRASE_*` values.
 """
 
 from __future__ import annotations
@@ -29,6 +27,8 @@ import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from .dedup import jaccard, word_ngrams
 
 logger = logging.getLogger(__name__)
 
@@ -42,13 +42,6 @@ DEFAULT_PARAPHRASE_JACCARD = 0.7
 DEFAULT_PARAPHRASE_OVERLAP = 0.5
 DEFAULT_PARAPHRASE_NGRAM = 8
 MIN_FUZZY_TOKENS = 6
-
-
-def _ngrams(text: str, n: int) -> set[str]:
-    tokens = _WORD_RE.findall((text or "").lower())
-    if len(tokens) < n:
-        return {" ".join(tokens)} if tokens else set()
-    return {" ".join(tokens[i : i + n]) for i in range(len(tokens) - n + 1)}
 
 
 @dataclass
@@ -78,7 +71,7 @@ class Decontaminator:
         paraphrase_jaccard: float = DEFAULT_PARAPHRASE_JACCARD,
         paraphrase_overlap: float = DEFAULT_PARAPHRASE_OVERLAP,
         paraphrase_ngram: int = DEFAULT_PARAPHRASE_NGRAM,
-    ) -> "Decontaminator":
+    ) -> Decontaminator:
         d = cls(
             ngram=ngram,
             paraphrase_jaccard=paraphrase_jaccard,
@@ -86,9 +79,7 @@ class Decontaminator:
             paraphrase_ngram=paraphrase_ngram,
         )
         for ref in paths:
-            p = Path(ref)
-            if not p.is_absolute() and base_dir is not None:
-                p = base_dir / p
+            p = Path(base_dir or "", ref)
             if not p.exists():
                 logger.warning("decontaminate_against path missing: %s", ref)
                 continue
@@ -96,58 +87,31 @@ class Decontaminator:
                 d.add(text)
         return d
 
-    @classmethod
-    def from_spec(cls, spec, *, base_dir: Path | None = None) -> "Decontaminator":
-        """Build from a JobSpec; thresholds come from ``spec.dedup_policy``.
-
-        ``dedup_policy.jaccard`` becomes the token-set Jaccard threshold and
-        ``dedup_policy.ngram`` the containment gram size; fields absent on the
-        policy (or no policy at all) fall back to the documented module defaults.
-        The exact-match index keeps its own conservative default (13-grams).
-        """
-        policy = getattr(spec, "dedup_policy", None)
-        return cls.from_paths(
-            list(getattr(spec, "decontaminate_against", None) or []),
-            ngram=13,
-            base_dir=base_dir,
-            paraphrase_jaccard=(
-                float(getattr(policy, "jaccard", DEFAULT_PARAPHRASE_JACCARD))
-                if policy is not None
-                else DEFAULT_PARAPHRASE_JACCARD
-            ),
-            paraphrase_ngram=(
-                int(getattr(policy, "ngram", DEFAULT_PARAPHRASE_NGRAM))
-                if policy is not None
-                else DEFAULT_PARAPHRASE_NGRAM
-            ),
-        )
-
     def add(self, text: str) -> None:
         """Ingest one held-out span into both the exact index and the fuzzy refs."""
         tokens = _WORD_RE.findall((text or "").lower())
         if not tokens:
             return
-        self._index |= _ngrams(text, self.ngram)
-        self._ref_spans.append((frozenset(tokens), _ngrams(text, self.paraphrase_ngram)))
+        self._index |= word_ngrams(text, self.ngram)
+        self._ref_spans.append((frozenset(tokens), word_ngrams(text, self.paraphrase_ngram)))
 
     def contamination_reason(self, text: str) -> str | None:
         """Why the text is contaminated, or ``None`` — exact hit first, then gates."""
         if not self.active:
             return None
-        if _ngrams(text, self.ngram) & self._index:
+        if word_ngrams(text, self.ngram) & self._index:
             return f"exact {self.ngram}-gram overlap with held-out set"
         tokens = _WORD_RE.findall((text or "").lower())
         if len(tokens) < self.min_fuzzy_tokens:
             return None
         token_set = frozenset(tokens)
-        cand_grams = _ngrams(text, self.paraphrase_ngram)
+        cand_grams = word_ngrams(text, self.paraphrase_ngram)
         for pos, (ref_tokens, ref_grams) in enumerate(self._ref_spans):
-            union = len(token_set | ref_tokens)
-            jaccard = len(token_set & ref_tokens) / union if union else 0.0
-            if jaccard >= self.paraphrase_jaccard:
+            similarity = jaccard(token_set, ref_tokens)
+            if similarity >= self.paraphrase_jaccard:
                 return (
                     f"paraphrase of held-out span {pos}: token-set Jaccard "
-                    f"{jaccard:.2f} >= threshold {self.paraphrase_jaccard:.2f}"
+                    f"{similarity:.2f} >= threshold {self.paraphrase_jaccard:.2f}"
                 )
             if cand_grams and ref_grams:
                 containment = len(cand_grams & ref_grams) / len(cand_grams)
@@ -176,7 +140,7 @@ def _iter_texts(path: Path):
                 yield line
                 continue
             if isinstance(obj, dict):
-                parts = [str(obj[k]) for k in _TEXT_KEYS if k in obj and obj[k]]
+                parts = [str(obj[k]) for k in _TEXT_KEYS if obj.get(k)]
                 yield " ".join(parts) if parts else json.dumps(obj)
             else:
                 yield str(obj)

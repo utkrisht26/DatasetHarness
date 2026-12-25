@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationInfo, field_validator
 
 DISCOVERY_MODEL_ENV = "ADH_DISCOVERY_MODEL"
 LLM_BASE_URL_ENV = "ADH_LLM_BASE_URL"
@@ -56,10 +56,9 @@ def _csv(value: str | None) -> tuple[str, ...]:
     return tuple(part.strip() for part in (value or "").split(",") if part.strip())
 
 
-def env_model_list(env_name: str, environ: Mapping[str, str] | None = None) -> list[str]:
-    """Return a comma-separated model list from an environment mapping."""
-    source = os.environ if environ is None else environ
-    return list(_csv(source.get(env_name)))
+def env_model_list(env_name: str) -> list[str]:
+    """The comma-separated model list in an environment variable."""
+    return list(_csv(os.environ.get(env_name)))
 
 
 class Settings(BaseModel):
@@ -83,14 +82,15 @@ class Settings(BaseModel):
     discovery_agent: str = DEFAULT_DISCOVERY_AGENT
     searxng_url: str | None = None  # a SearXNG the user runs; public ones refuse programs
 
-    @field_validator("searxng_url")
+    @field_validator("searxng_url", "llm_base_url")
     @classmethod
-    def _searxng_url_is_http(cls, value: str | None) -> str | None:
+    def _url_is_http(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
             return None
         parsed = urlsplit(value)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"{SEARXNG_URL_ENV} must be an absolute HTTP(S) URL")
+            name = SEARXNG_URL_ENV if info.field_name == "searxng_url" else LLM_BASE_URL_ENV
+            raise ValueError(f"{name} must be an absolute HTTP(S) URL")
         return value.rstrip("/")
 
     @field_validator("discovery_agent")
@@ -114,16 +114,6 @@ class Settings(BaseModel):
         if not normalized:
             raise ValueError("discovery model must not be blank")
         return normalized
-
-    @field_validator("llm_base_url")
-    @classmethod
-    def _llm_base_url_is_http(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        parsed = urlsplit(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError(f"{LLM_BASE_URL_ENV} must be an absolute HTTP(S) URL")
-        return value.rstrip("/")
 
     @field_validator("cors_origins")
     @classmethod
@@ -152,7 +142,7 @@ class Settings(BaseModel):
         return normalized
 
     @classmethod
-    def from_env(cls, environ: Mapping[str, str] | None = None) -> "Settings":
+    def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
         """Build a fresh snapshot without loading files or mutating the process."""
         source = os.environ if environ is None else environ
         return cls(

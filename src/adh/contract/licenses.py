@@ -51,12 +51,6 @@ _ALIASES: dict[str, str] = {
     "cc-by-nd": "CC-BY-ND-4.0",
     "cc-by-nc-sa": "CC-BY-NC-SA-4.0",
     "cc-by-nc-nd": "CC-BY-NC-ND-4.0",
-    "cc-by-4.0": "CC-BY-4.0",
-    "cc-by-sa-4.0": "CC-BY-SA-4.0",
-    "cc-by-nc-4.0": "CC-BY-NC-4.0",
-    "cc-by-nd-4.0": "CC-BY-ND-4.0",
-    "cc-by-nc-sa-4.0": "CC-BY-NC-SA-4.0",
-    "cc-by-nc-nd-4.0": "CC-BY-NC-ND-4.0",
     "pdm": "public-domain",
     "cc-pdm": "public-domain",
     "pexels": "Pexels-License",
@@ -101,10 +95,7 @@ def is_compatible(source_license: str, output_license: str) -> bool:
 
     if src == "unknown" or out == "unknown":
         return False
-    if src == out:
-        return True
-    # Permissive sources flow into anything.
-    if src in _PERMISSIVE:
+    if src == out or src in _PERMISSIVE:  # permissive sources flow into anything
         return True
     source, output = _cc_terms(src), _cc_terms(out)
     if source and output:

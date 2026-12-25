@@ -5,7 +5,6 @@ from .channel import (
     InMemoryContentFetcher,
     Crawl4AIContentFetcher,
 )
-from .remote import RemoteContentFetcher
 
 __all__ = [
     "WebChannel",
@@ -13,5 +12,4 @@ __all__ = [
     "FetchedPage",
     "InMemoryContentFetcher",
     "Crawl4AIContentFetcher",
-    "RemoteContentFetcher",
 ]

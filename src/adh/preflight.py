@@ -44,7 +44,7 @@ class ModelRoles:
     judges: tuple[str, ...]
 
     @classmethod
-    def for_job(cls, spec: JobSpec, *, planner: str | None) -> "ModelRoles":
+    def for_job(cls, spec: JobSpec, *, planner: str | None) -> ModelRoles:
         settings = get_settings()
         return cls(
             planner=planner,

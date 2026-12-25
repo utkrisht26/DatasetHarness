@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Every extra the test suite imports. Left out: `evals` (sentence-transformers
-  # pulls in torch) and `webvideo` (yt-dlp) — their tests skip without them.
+  # Every extra the test suite imports. Left out: `webvideo` (yt-dlp), whose tests
+  # skip without it.
   ADH_TEST_EXTRAS: >-
     --extra web --extra datasets --extra media --extra agents --extra search
     --extra verify --extra dedup --extra deliver --extra serve --extra publish

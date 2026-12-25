@@ -7,6 +7,10 @@ Subcommands:
   * ``adh discover <spec.yaml>``  — run Source Discovery and print the ranked plan.
   * ``adh run <spec.yaml>``       — run Engine A end-to-end (with the approval gate).
   * ``adh build <spec.yaml>``     — run Engine B over an Engine A run dir -> dataset.
+  * ``adh loop <spec.yaml>``      — build, look again for thin aspects, rebuild.
+  * ``adh publish <spec.yaml>``   — quality-gate a built dataset, then upload it.
+  * ``adh serve``                 — run the API service.
+  * ``adh install-browser``       — install the Chromium build the crawler needs.
 
 The CLI is policy on top of the :func:`adh.orchestration.run_engine_a` /
 :func:`adh.orchestration.run_engine_b` mechanisms: it prompts a human at the approval
@@ -33,9 +37,11 @@ from adh.contract import (
     check_job_spec,
     is_media_modality,
     load_job_spec,
+    load_record_schema,
     spec_base_dir,
 )
 from adh.delivery import (
+    DEFAULT_COMMIT_MESSAGE,
     NotPublishableError,
     PublishRefusedError,
     assert_publishable,
@@ -57,11 +63,12 @@ from adh.generation import HeuristicGenerator
 from adh.orchestration import make_dataset, run_coverage_loop, run_engine_a, run_engine_b
 from adh.preflight import ModelRoles, ask_model, check_job, render_checks
 from adh.verification import HeuristicJudge
-from adh.runtime import channels_for, live_agent_factory, live_channels
+from adh.runtime import channels_for, close_channels, live_agent_factory, live_channels
 from adh.settings import (
     DISCOVERY_MODEL_ENV,
     LOCAL_JUDGES,
     LOCAL_WRITER,
+    SERVICE_API_KEY_ENV,
     get_settings,
     load_dotenv_file,
     use_local_models,
@@ -69,6 +76,8 @@ from adh.settings import (
 
 EXIT_OK, EXIT_FAILED, EXIT_SHORT, EXIT_PAUSED, EXIT_INTERRUPTED = 0, 1, 3, 4, 130
 _EXIT_FOR = {"complete": EXIT_OK, "short": EXIT_SHORT, "paused": EXIT_PAUSED}
+# One engine's exit reason; anything not named here stopped early and can be continued.
+_ENGINE_EXIT_FOR = {"completed": EXIT_OK, "no_sources": EXIT_FAILED, "no_records": EXIT_FAILED}
 
 
 def _interactive_decision(plan) -> ApprovalDecision:
@@ -112,9 +121,9 @@ def _discovery_model_from_args(args: argparse.Namespace, spec: JobSpec) -> str |
     A chosen model wins (``--discovery-model``, then its variable). Otherwise the job's own
     writer plans too: whoever configured one model should not need a key for another.
     """
-    if getattr(args, "no_llm", False) or getattr(args, "offline", False):
+    if args.no_llm or getattr(args, "offline", False):
         return None
-    chosen = getattr(args, "discovery_model", None) or os.environ.get(DISCOVERY_MODEL_ENV)
+    chosen = args.discovery_model or os.environ.get(DISCOVERY_MODEL_ENV)
     if chosen:
         return chosen
     settings = get_settings()
@@ -123,9 +132,25 @@ def _discovery_model_from_args(args: argparse.Namespace, spec: JobSpec) -> str |
 
 
 def _load_spec(args: argparse.Namespace) -> JobSpec:
-    if getattr(args, "local", False):
+    if args.local:
         use_local_models()
     return load_job_spec(args.spec)
+
+
+def _work_dir(args: argparse.Namespace, spec: JobSpec) -> Path:
+    return Path(args.work_dir or f"./runs/{spec.job_id or spec.name}")
+
+
+def _has_corpus(args: argparse.Namespace, work_dir: Path) -> bool:
+    """Whether Engine A has run here; Engine B has nothing to read before it."""
+    manifest = work_dir / "manifest.jsonl"
+    if manifest.exists():
+        return True
+    print(
+        f"[adh] no Engine A output at {manifest} — run `adh run {args.spec}` first",
+        file=sys.stderr,
+    )
+    return False
 
 
 def _approver(args: argparse.Namespace, spec: JobSpec):
@@ -148,8 +173,7 @@ def _cmd_discover(args: argparse.Namespace) -> int:
     spec = _load_spec(args)
     work_dir = Path("./runs") / (spec.job_id or spec.name)
     usage = UsageTracker()
-    agent = _live_agent(args, spec, usage)
-    plan = agent.discover(spec, work_dir=work_dir)
+    plan = _live_agent(args, spec, usage).discover(spec, work_dir=work_dir)
     print(render_plan(plan))
     print(f"\ndiscovery LLM spend: {usage.total.total_tokens} token(s)")
     return 0
@@ -157,10 +181,7 @@ def _cmd_discover(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     spec = _load_spec(args)
-    work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
-
     approver = _approver(args, spec)
-
     usage = UsageTracker()
     agent = _live_agent(args, spec, usage)
 
@@ -168,7 +189,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     try:
         result = run_engine_a(
             spec,
-            work_dir=work_dir,
+            work_dir=_work_dir(args, spec),
             approver=approver,
             channels=channels,
             resume=not args.fresh,
@@ -176,12 +197,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
             agent=agent,
         )
     finally:
-        # We created the live channels here, so we tear down their browsers here
-        # (the web channel owns a background event loop + AsyncWebCrawler).
-        for channel in channels.values():
-            close = getattr(channel, "close", None)
-            if callable(close):
-                close()
+        close_channels(channels)
     print(f"\nEngine A finished: exit_reason={result.exit_reason!r}")
     print(f"  corpus chunks:      {result.n_chunks}")
     print(f"  synthesis handoffs: {result.n_handoffs}")
@@ -190,22 +206,15 @@ def _cmd_run(args: argparse.Namespace) -> int:
     print(f"  manifest:           {result.manifest_path}")
     print(f"  lineage:            {result.lineage_path}")
     print(f"  summary:            {result.summary_path}")
-    if result.exit_reason == "completed":
-        return EXIT_OK
-    return EXIT_FAILED if result.exit_reason == "no_sources" else EXIT_PAUSED
+    return _ENGINE_EXIT_FOR.get(result.exit_reason, EXIT_PAUSED)
 
 
 def _cmd_build(args: argparse.Namespace) -> int:
     """Run Engine B (synthesis + curation) over an Engine A run directory."""
     spec = _load_spec(args)
-    work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
-    if not Path(work_dir, "manifest.jsonl").exists():
-        print(
-            f"[adh] no Engine A output at {work_dir}/manifest.jsonl — run `adh run {args.spec}` first",
-            file=sys.stderr,
-        )
-        return 1
-    base_dir = spec_base_dir(args.spec, spec)
+    work_dir = _work_dir(args, spec)
+    if not _has_corpus(args, work_dir):
+        return EXIT_FAILED
     offline = args.offline
     if not offline and not _ready_to_write(spec):
         return EXIT_FAILED
@@ -215,7 +224,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         generator=_offline_generator(spec) if offline else None,
         judge=HeuristicJudge() if offline else None,
         resume=not args.fresh,
-        schema_base_dir=base_dir,
+        schema_base_dir=spec_base_dir(args.spec, spec),
     )
     c = result.counts
     print(f"\nEngine B finished: exit_reason={result.exit_reason!r}")
@@ -237,9 +246,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         print(f"  thin aspects (re-discover candidates): {list(result.coverage.thin_aspects)}")
     for note in result.notes:
         print(f"  note:         {note}")
-    if result.exit_reason == "completed":
-        return EXIT_OK
-    return EXIT_FAILED if result.exit_reason == "no_records" else EXIT_PAUSED
+    return _ENGINE_EXIT_FOR.get(result.exit_reason, EXIT_PAUSED)
 
 
 def _ready_to_write(spec: JobSpec) -> bool:
@@ -290,7 +297,6 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 def _cmd_make(args: argparse.Namespace) -> int:
     """Spec to finished dataset: discover, acquire, build, and top up to the target."""
     spec = _load_spec(args)
-    work_dir = Path(args.work_dir or f"./runs/{spec.job_id or spec.name}")
     planner = _discovery_model_from_args(args, spec)
     approver = _approver(args, spec)
     if not args.offline:
@@ -306,7 +312,7 @@ def _cmd_make(args: argparse.Namespace) -> int:
     try:
         result = make_dataset(
             spec,
-            work_dir=work_dir,
+            work_dir=_work_dir(args, spec),
             agent=_live_agent(args, spec, usage),
             channels=channels,
             approver=approver,
@@ -317,10 +323,7 @@ def _cmd_make(args: argparse.Namespace) -> int:
             fresh=args.fresh,
         )
     finally:
-        for channel in channels.values():
-            close = getattr(channel, "close", None)
-            if callable(close):
-                close()
+        close_channels(channels)
 
     print(f"\n{result.outcome}: {result.records} of {result.target} record(s)", end="")
     print("" if result.outcome == "complete" else f" — {result.reason}")
@@ -355,8 +358,7 @@ def _continue_with(args: argparse.Namespace) -> str:
 def _cmd_publish(args: argparse.Namespace) -> int:
     """Quality-gate a built dataset, then upload it to the Hub (private by default)."""
     spec = load_job_spec(args.spec)
-    work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
-    dataset_dir = Path(work_dir) / "dataset"
+    dataset_dir = _work_dir(args, spec) / "dataset"
     if not dataset_dir.is_dir():
         print(
             f"[adh] no dataset at {dataset_dir} — run `adh build {args.spec}` first",
@@ -366,20 +368,11 @@ def _cmd_publish(args: argparse.Namespace) -> int:
 
     base_dir = spec_base_dir(args.spec, spec)
     try:
-        schema: dict | None = None
-        if spec.record_schema_ref:
-            schema_ref = Path(spec.record_schema_ref)
-            if not schema_ref.is_absolute():
-                schema_ref = base_dir / schema_ref
-            schema = json.loads(schema_ref.read_text(encoding="utf-8"))
-        references = None
-        if spec.decontaminate_against:
-            references = [
-                ref if Path(ref).is_absolute() else base_dir / ref
-                for ref in spec.decontaminate_against
-            ]
-
-        report = evaluate_dataset(dataset_dir, schema=schema, references=references)
+        report = evaluate_dataset(
+            dataset_dir,
+            schema=load_record_schema(spec.record_schema_ref, base_dir=base_dir),
+            references=[base_dir / ref for ref in spec.decontaminate_against],
+        )
     except (OSError, json.JSONDecodeError) as exc:
         print(f"[adh] could not evaluate {dataset_dir}: {exc}", file=sys.stderr)
         return 1
@@ -389,10 +382,9 @@ def _cmd_publish(args: argparse.Namespace) -> int:
     print(f"  duplicate rate: {report.duplicate_rate:.1%}")
     print(
         f"  schema pass:  {report.schema_validation_pass_rate:.1%}  "
-        f"contamination residuals: {report.contamination_residual_count}  "
-        f"pii residuals: {report.pii_residual_count}"
+        f"contamination residuals: {report.contamination_residual_count}"
     )
-    if getattr(report, "unknown_license_assets", 0):
+    if report.unknown_license_assets:
         print(
             f"  unknown-license assets: {report.unknown_license_assets}  "
             "(public upload requires --allow-unknown-licenses)"
@@ -421,8 +413,7 @@ def _cmd_publish(args: argparse.Namespace) -> int:
             allow_unknown_licensed_assets=args.allow_unknown_licenses,
             task_categories=list(spec.task_categories),
             languages=list(spec.languages),
-            commit_message=args.message
-            or "Publish dataset generated by the Agentic Dataset Harness",
+            commit_message=args.message or DEFAULT_COMMIT_MESSAGE,
         )
     except PublishRefusedError as exc:
         # typed refusal: the two-layer license policy's distribution consent gate
@@ -453,23 +444,19 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         import uvicorn
 
         from adh.service.app import create_app
-        from adh.service.security import API_KEY_ENV, is_loopback_host
+        from adh.service.security import is_loopback_host
     except ImportError as exc:  # pragma: no cover - needs the serve extra
         print(
             f"[adh] service needs the serve extra: pip install 'adh[serve]' ({exc})",
             file=sys.stderr,
         )
         return 1
-    if getattr(args, "local", False):
+    if args.local:
         use_local_models()
     api_key = get_settings().service_api_key_value
-    if (
-        not api_key
-        and not is_loopback_host(args.host)
-        and not getattr(args, "allow_unauthenticated", False)
-    ):
+    if not api_key and not is_loopback_host(args.host) and not args.allow_unauthenticated:
         print(
-            f"[adh] refusing unauthenticated service on {args.host!r}; set {API_KEY_ENV} "
+            f"[adh] refusing unauthenticated service on {args.host!r}; set {SERVICE_API_KEY_ENV} "
             "or pass --allow-unauthenticated to acknowledge the risk",
             file=sys.stderr,
         )
@@ -567,23 +554,17 @@ def _level_from_args(args: argparse.Namespace) -> str | None:
 def _cmd_loop(args: argparse.Namespace) -> int:
     """Run the coverage-gap loop (build -> re-discover thin aspects -> rebuild)."""
     spec = _load_spec(args)
-    work_dir = args.work_dir or f"./runs/{spec.job_id or spec.name}"
-    if not Path(work_dir, "manifest.jsonl").exists():
-        print(
-            f"[adh] no Engine A output at {work_dir}/manifest.jsonl — run `adh run {args.spec}` first",
-            file=sys.stderr,
-        )
-        return 1
+    work_dir = _work_dir(args, spec)
+    if not _has_corpus(args, work_dir):
+        return EXIT_FAILED
 
     approver = _approver(args, spec)
-
     usage = UsageTracker()
     agent = _live_agent(args, spec, usage)
-    channels = {} if getattr(args, "no_fetch", False) else live_channels(channels_for(spec))
-    base_dir = spec_base_dir(args.spec, spec)
+    channels = {} if args.no_fetch else live_channels(channels_for(spec))
     # --no-llm promises zero model calls: pin the deterministic collaborators so
     # neither the generator ladder nor the judge panel probes provider credentials.
-    offline = getattr(args, "no_llm", False)
+    offline = args.no_llm
     try:
         outcome = run_coverage_loop(
             spec,
@@ -591,17 +572,14 @@ def _cmd_loop(args: argparse.Namespace) -> int:
             agent=agent,
             channels=channels,
             approver=approver,
-            generator=HeuristicGenerator() if offline else None,
+            generator=_offline_generator(spec) if offline else None,
             judge=HeuristicJudge() if offline else None,
             usage=usage,
             max_rounds=args.max_rounds,
-            schema_base_dir=base_dir,
+            schema_base_dir=spec_base_dir(args.spec, spec),
         )
     finally:
-        for channel in channels.values():
-            close = getattr(channel, "close", None)
-            if callable(close):
-                close()
+        close_channels(channels)
 
     r = outcome.result
     c = r.counts
@@ -614,9 +592,7 @@ def _cmd_loop(args: argparse.Namespace) -> int:
         print(f"  note:         {note}")
     print(f"  metrics:      {r.metrics.to_dict()}")
     print(f"  dataset:      {r.dataset_dir}  ({r.delivery.format})")
-    if r.exit_reason == "completed":
-        return EXIT_OK
-    return EXIT_FAILED if r.exit_reason == "no_records" else EXIT_PAUSED
+    return _ENGINE_EXIT_FOR.get(r.exit_reason, EXIT_PAUSED)
 
 
 def _model_flags(parser: argparse.ArgumentParser, *, no_llm: str) -> None:
@@ -834,8 +810,7 @@ def main(argv: list[str] | None = None) -> int:
     # effects (importing adh.cli from tests or tools otherwise silently injects
     # real API keys into os.environ for the whole process).
     load_dotenv_file()
-    parser = build_parser()
-    args = parser.parse_args(argv)
+    args = build_parser().parse_args(argv)
     # Install the stderr trace before dispatch so discovery/acquisition/build all
     # log (deep-agent tool + model turns, crawler progress, Engine B drops).
     configure_logging(_level_from_args(args))

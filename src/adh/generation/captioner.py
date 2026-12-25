@@ -68,11 +68,10 @@ class VisionCaptioner:
         except UnreadableMediaError as exc:
             raise SeedSkipped(str(exc)) from exc
 
-        language = spec.languages[0] if spec.languages else "en"
         prompt = render_caption_prompt(
             medium=view.medium,
             topic=seed.topic,
-            language=language,
+            language=spec.primary_language,
             frames=view.frames,
             style=str(spec.generation_params.get("caption_style", "")),
         )

@@ -1,23 +1,12 @@
 """The prompt library (adh.llm.prompts) is the single home for LLM prompts.
 
 These tests pin the rendered text of the assembled prompts so that moving them into
-the library is provably behavior-neutral, and keep the old import paths working.
+the library is provably behavior-neutral.
 """
 
 from __future__ import annotations
 
 import adh.llm.prompts as lib
-
-
-def test_old_import_paths_resolve_to_library():
-    from adh.generation import generator
-    from adh.generation.prompts import generation_prompt, system_prompt
-    from adh.verification import jury
-
-    assert system_prompt() == lib.GENERATION_SYSTEM
-    assert generation_prompt is lib.render_generation_prompt
-    assert generator._CORRECTION == lib.GENERATION_JSON_CORRECTION
-    assert jury.DEFAULT_RUBRIC == lib.JUDGE_DEFAULT_RUBRIC
 
 
 def test_judge_prompt_wraps_material_in_tags_and_asks_for_findings_before_scores():
@@ -68,7 +57,6 @@ def test_discovery_nudges_render():
 
 def test_judge_system_keeps_base_rules_and_appends_rubric():
     assert lib.render_judge_system("") == lib.JUDGE_SYSTEM
-    assert lib.render_judge_system(lib.JUDGE_DEFAULT_RUBRIC) == lib.JUDGE_SYSTEM
     system = lib.render_judge_system("- **depth** — how deep")
     assert system.startswith(lib.JUDGE_SYSTEM)
     assert system.endswith("- **depth** — how deep")

@@ -21,20 +21,21 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
+from os.path import commonprefix
 from urllib.parse import urlparse
 
 from .contracts import Outlink
 
-_TOKEN_RE = re.compile(r"[a-z0-9]+")
+TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 def tokenize(text: str) -> set[str]:
     """Lowercase word tokens of length >= 2 (drops separators and single chars)."""
-    return {t for t in _TOKEN_RE.findall(text.lower()) if len(t) >= 2}
+    return {t for t in TOKEN_RE.findall(text.lower()) if len(t) >= 2}
 
 
-def _stem(token: str) -> str:
-    """Crude singularizer so ``views`` and ``view`` match."""
+def stem(token: str) -> str:
+    """Crude singularizer so ``views``/``view`` and ``mixins``/``mixin`` match."""
     return token[:-1] if len(token) > 3 and token.endswith("s") else token
 
 
@@ -76,7 +77,7 @@ class TopicLinkScorer(UrlScorer):
     @classmethod
     def from_seed(cls, seed_url: str, keywords: Sequence[str] = ()) -> TopicLinkScorer:
         return cls(
-            keywords=frozenset(_stem(t) for t in tokenize(" ".join(keywords))),
+            keywords=frozenset(stem(t) for t in tokenize(" ".join(keywords))),
             seed_host=_site(seed_url),
         )
 
@@ -86,7 +87,7 @@ class TopicLinkScorer(UrlScorer):
     def score_page(self, links: Sequence[Outlink]) -> list[float]:
         found = [
             self.keywords
-            & {_stem(t) for t in tokenize(f"{link.text} {urlparse(link.url).path.lower()}")}
+            & {stem(t) for t in tokenize(f"{link.text} {urlparse(link.url).path.lower()}")}
             for link in links
         ]
         spread = Counter(word for words in found for word in words)
@@ -133,9 +134,9 @@ class KeywordRelevanceScorer(UrlScorer):
     def from_seed(
         cls,
         seed_url: str,
-        keywords: "tuple[str, ...] | frozenset[str]" = (),
+        keywords: tuple[str, ...] | frozenset[str] = (),
         **kw,
-    ) -> "KeywordRelevanceScorer":
+    ) -> KeywordRelevanceScorer:
         parsed = urlparse(seed_url)
         seed_segments = tuple(s for s in parsed.path.lower().split("/") if s)
         # Vocabulary = explicit aspect keywords + the seed's *leaf* path segment
@@ -143,11 +144,11 @@ class KeywordRelevanceScorer(UrlScorer):
         # prefix ("en", "6.0", "topics", "http") — those are scaffolding shared by
         # every page, so treating them as keywords would match unrelated sections.
         # Structural proximity is captured separately by path affinity below.
-        vocab = {_stem(t) for t in tokenize(" ".join(keywords))}
+        vocab = {stem(t) for t in tokenize(" ".join(keywords))}
         if seed_segments:
-            vocab |= {_stem(t) for t in tokenize(seed_segments[-1])}
+            vocab |= {stem(t) for t in tokenize(seed_segments[-1])}
         return cls(
-            keywords=frozenset(v for v in vocab if v),
+            keywords=frozenset(vocab),
             seed_host=(parsed.hostname or "").lower(),
             seed_segments=seed_segments,
             **kw,
@@ -167,19 +168,10 @@ class KeywordRelevanceScorer(UrlScorer):
         # scorer may use it) but it carries site-name noise — a footer "Django docs"
         # link would match the framework name and read as on-topic — so the default
         # scorer keeps to the path, which is reliably topical in documentation sites.
-        tokens = {_stem(t) for t in tokenize(" ".join(segments))}
+        tokens = {stem(t) for t in tokenize(" ".join(segments))}
 
-        keyword_score = 0.0
-        if self.keywords:
-            hits = len(tokens & self.keywords)
-            keyword_score = min(1.0, hits / 2.0)  # 2+ matching terms == full marks
-
-        shared = 0
-        for seed_seg, seg in zip(self.seed_segments, segments):
-            if seed_seg == seg:
-                shared += 1
-            else:
-                break
+        keyword_score = min(1.0, len(tokens & self.keywords) / 2.0)  # 2+ matches == full marks
+        shared = len(commonprefix([self.seed_segments, segments]))
         path_score = shared / max(len(self.seed_segments), 1)
 
         relevance = self.keyword_weight * keyword_score + self.path_weight * path_score

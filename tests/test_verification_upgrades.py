@@ -31,7 +31,6 @@ from adh.generation import Candidate
 from adh.verification import (
     HeuristicJudge,
     VerificationRouter,
-    build_router,
 )
 from adh.verification.jury import (
     JudgePanel,
@@ -255,7 +254,7 @@ def test_position_bias_is_cancelled_by_swapping():
 
 def test_router_threads_candidate_reference_into_jury():
     judge = RecordingJudge([_scores(5.0)])
-    router = build_router(_spec(tier=2), judge=judge)
+    router = VerificationRouter(_spec(tier=2), judge=judge)
     router.verify(_cand(tier=2, reference="42"))
     assert len(judge.calls) == 1
     assert judge.calls[0]["reference"] == "42"
@@ -263,7 +262,7 @@ def test_router_threads_candidate_reference_into_jury():
 
 def test_router_passes_none_reference_when_absent():
     judge = RecordingJudge([_scores(5.0)])
-    router = build_router(_spec(tier=2), judge=judge)
+    router = VerificationRouter(_spec(tier=2), judge=judge)
     router.verify(_cand(tier=2))
     assert judge.calls[0]["reference"] is None
 
@@ -376,10 +375,10 @@ def test_build_judge_leaves_heuristic_path_unwrapped():
 # ------------------------------------------------------------------ env-configured panel
 def test_build_judge_env_panel_overrides_the_spec(monkeypatch):
     """ADH_JUDGE_MODELS is the deployment-level redirect, Engine-A parity."""
-    import adh.llm as llm
+    from adh import settings
 
     monkeypatch.setattr(jury_module, "LlmJuryPanel", FakeLivePanel)
-    monkeypatch.setenv(llm.models.JUDGE_MODELS_ENV, "openai:judge-a, anthropic:judge-b")
+    monkeypatch.setenv(settings.JUDGE_MODELS_ENV, "openai:judge-a, anthropic:judge-b")
 
     panel = build_judge(_spec(tier=2))  # spec jury is anthropic+openai:...gpt-judge
 
@@ -389,10 +388,10 @@ def test_build_judge_env_panel_overrides_the_spec(monkeypatch):
 
 
 def test_build_judge_without_env_keeps_the_spec_panel(monkeypatch):
-    import adh.llm as llm
+    from adh import settings
 
     monkeypatch.setattr(jury_module, "LlmJuryPanel", FakeLivePanel)
-    monkeypatch.delenv(llm.models.JUDGE_MODELS_ENV, raising=False)
+    monkeypatch.delenv(settings.JUDGE_MODELS_ENV, raising=False)
 
     panel = build_judge(_spec(tier=2))
 
@@ -402,10 +401,10 @@ def test_build_judge_without_env_keeps_the_spec_panel(monkeypatch):
 
 def test_build_judge_env_override_beats_missing_config_too(monkeypatch):
     """A deployment panel applies even where a tier-1 spec configures none."""
-    import adh.llm as llm
+    from adh import settings
 
     monkeypatch.setattr(jury_module, "LlmJuryPanel", FakeLivePanel)
-    monkeypatch.setenv(llm.models.JUDGE_MODELS_ENV, "openai:judge-a, anthropic:judge-b")
+    monkeypatch.setenv(settings.JUDGE_MODELS_ENV, "openai:judge-a, anthropic:judge-b")
 
     panel = build_judge(_spec(tier=1))  # no judge_config at all
 
@@ -416,10 +415,10 @@ def test_build_judge_single_family_override_warns(monkeypatch, caplog):
     """A one-family deployment panel silently weakens PoLL — say so loudly."""
     import logging
 
-    import adh.llm as llm
+    from adh import settings
 
     monkeypatch.setattr(jury_module, "LlmJuryPanel", FakeLivePanel)
-    monkeypatch.setenv(llm.models.JUDGE_MODELS_ENV, "openai:solo-judge")
+    monkeypatch.setenv(settings.JUDGE_MODELS_ENV, "openai:solo-judge")
     with caplog.at_level(logging.WARNING, logger="adh.verification.jury"):
         build_judge(_spec(tier=2))
     assert any("famil" in record.message.lower() for record in caplog.records)
@@ -455,10 +454,10 @@ def test_paraphrase_gate_flags_rephrased_copy_exact_miss(tmp_path):
     d = _decon(tmp_path)
     assert d.active
     # exact-match index alone would MISS this rephrase...
-    from adh.curation.decontam import _ngrams
+    from adh.curation.dedup import word_ngrams
 
-    cand_grams = _ngrams(REPHRASED, 13)
-    ref_grams = _ngrams(HELDOUT, 13)
+    cand_grams = word_ngrams(REPHRASED, 13)
+    ref_grams = word_ngrams(HELDOUT, 13)
     assert not (cand_grams & ref_grams), "fixture must not share an exact 13-gram"
     # ...but the paraphrase gate catches it
     assert d.is_contaminated(REPHRASED) is True
@@ -496,17 +495,7 @@ def test_exact_match_still_flagged_after_upgrade(tmp_path):
     assert reason is not None and "exact" in reason  # caught by the deterministic layer
 
 
-def test_decontaminator_from_spec_reads_dedup_policy(minimal_spec_dict):
-    from adh.contract import JobSpec
-
-    minimal_spec_dict["dedup_policy"] = {"method": "minhash", "ngram": 6, "jaccard": 0.55}
-    spec = JobSpec(**minimal_spec_dict)
-    d = Decontaminator.from_spec(spec)
-    assert d.paraphrase_jaccard == 0.55
-    assert d.paraphrase_ngram == 6
-
-
-def test_decontaminator_from_spec_defaults_without_policy_fields(tmp_path):
+def test_decontaminator_defaults(tmp_path):
     from adh.curation.decontam import (
         DEFAULT_PARAPHRASE_JACCARD,
         DEFAULT_PARAPHRASE_NGRAM,

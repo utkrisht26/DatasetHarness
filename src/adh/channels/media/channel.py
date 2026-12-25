@@ -18,8 +18,10 @@ download. Once the file is on disk they are read from it, and the filters apply 
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from dataclasses import dataclass, replace
+from pathlib import PurePosixPath
 from urllib.parse import urlsplit
 
 from adh.channels.base import FetchContext, make_chunk_id
@@ -39,10 +41,6 @@ from .provider import MediaHit, MediaProvider, is_temporal, within_limits
 from .staging import MediaStagingStore, StagedClip, StorageBudgetExceeded
 
 logger = logging.getLogger(__name__)
-
-# fixed-plan seeds name the source scheme explicitly; auto discovery sets
-# locator = search query directly.
-_LOCATOR_PREFIXES = ("pexels://", "media://")
 
 # Staged file extension + declared format per hit media type. Video is mp4 unless its
 # link, or the file once it is here, says WebM.
@@ -66,14 +64,12 @@ _MAX_SEARCH = 1000
 
 def _ext_for(hit: MediaHit) -> str:
     """Staged extension + declared format for one hit."""
-    path = urlsplit(hit.download_url.strip()).path.rsplit("/", 1)[-1]
+    in_link = PurePosixPath(urlsplit(hit.download_url.strip()).path).suffix.lstrip(".").lower()
     if hit.media_type == "video":
-        return "webm" if path.lower().endswith(".webm") else "mp4"
+        return "webm" if in_link == "webm" else "mp4"
     if hit.media_type != "image":
         return _EXT_FOR_TYPE.get(hit.media_type, "bin")
-    if "." in path and path.rsplit(".", 1)[1].lower() in _IMAGE_URL_EXTS:
-        return path.rsplit(".", 1)[1].lower()
-    return "jpg"
+    return in_link if in_link in _IMAGE_URL_EXTS else "jpg"
 
 
 @dataclass
@@ -239,10 +235,8 @@ def _measured_meta(hit: MediaHit, ext: str) -> dict:
 
 
 def _query_of(locator: str) -> str:
-    for prefix in _LOCATOR_PREFIXES:
-        if locator.startswith(prefix):
-            return locator[len(prefix) :].strip()
-    return locator.strip()
+    """Fixed-plan seeds name the source's scheme; for the others the locator is the query."""
+    return re.sub(r"^(?:pexels|media)://", "", locator).strip()
 
 
 def _preview(hit: MediaHit) -> str:

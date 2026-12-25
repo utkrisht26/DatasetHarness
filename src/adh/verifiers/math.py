@@ -21,7 +21,6 @@ from .base import VerifierRequest
 
 _BOXED = re.compile(r"\\boxed\{([^}]*)\}")
 _ANSWER = re.compile(r"(?:answer|result)\s*(?:is|:|=)\s*(.+)", re.IGNORECASE)
-_FINAL_EXPR = re.compile(r"[-+]?[\d.,/*^()a-zA-Z_\s]+$")
 
 
 def extract_answer(text: str) -> str:
@@ -45,7 +44,7 @@ def _to_expr(raw: str):
     )
 
     cleaned = raw.strip().replace("^", "**").replace(",", "").rstrip(".")
-    transformations = standard_transformations + (implicit_multiplication_application,)
+    transformations = (*standard_transformations, implicit_multiplication_application)
     return parse_expr(cleaned, transformations=transformations, evaluate=True)
 
 

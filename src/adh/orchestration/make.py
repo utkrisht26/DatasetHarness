@@ -335,4 +335,4 @@ def _n_assets(work: Path) -> int:
     if not path.exists():
         return 0
     rows = (json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
-    return sum(1 for row in rows if row.get("source_channel") == SourceChannel.MEDIA.value)
+    return sum(row.get("source_channel") == SourceChannel.MEDIA.value for row in rows)

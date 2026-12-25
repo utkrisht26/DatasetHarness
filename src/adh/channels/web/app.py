@@ -23,10 +23,12 @@ import logging
 import threading
 import time
 import uuid
+from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Callable, Literal
+from typing import Literal
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -133,7 +135,7 @@ class _JobRecord:
     pages: list[FetchedPage] = field(default_factory=list)
     saturated: bool = False
     error: str | None = None
-    cancelled: bool = field(default=False)
+    cancelled: bool = False
     created_at: float = field(default_factory=time.time)
     started_at: float | None = None
     completed_at: float | None = None
@@ -147,6 +149,12 @@ class _JobRecord:
 
     def __post_init__(self):
         self._lock = threading.Lock()
+
+    def log(self, verdict: str, url: str, metadata: dict) -> None:
+        """Append one event (caller holds the lock)."""
+        self.events.append(
+            {"timestamp": time.time(), "url": url, "verdict": verdict, "metadata": metadata}
+        )
 
 
 def _default_llm_judge(model_id: str, usage: UsageTracker) -> RelevanceJudge:
@@ -196,11 +204,7 @@ class CrawlServiceApp:
 
     def counts(self) -> dict:
         with self._lock:
-            out: dict[str, int] = {}
-            for record in self._jobs.values():
-                with record._lock:
-                    out[record.status] = out.get(record.status, 0) + 1
-            return out
+            return dict(Counter(record.status for record in self._jobs.values()))
 
     def close(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)
@@ -239,16 +243,13 @@ class CrawlServiceApp:
                 if tracker.is_saturated():
                     with record._lock:
                         record.saturated = True
-                        record.events.append(
+                        record.log(
+                            "saturated",
+                            resp.final_url or resp.url,
                             {
-                                "timestamp": time.time(),
-                                "url": resp.final_url or resp.url,
-                                "verdict": "saturated",
-                                "metadata": {
-                                    "reason": "Novelty threshold reached (coverage saturated)",
-                                    "depth": resp.depth,
-                                },
-                            }
+                                "reason": "Novelty threshold reached (coverage saturated)",
+                                "depth": resp.depth,
+                            },
                         )
                     return False
                 return True
@@ -266,22 +267,8 @@ class CrawlServiceApp:
                         record.pages_loaded += 1
                     if fallback and record.warning is None:
                         record.warning = fallback
-                        record.events.append(
-                            {
-                                "timestamp": time.time(),
-                                "url": url,
-                                "verdict": "warning",
-                                "metadata": {"reason": fallback},
-                            }
-                        )
-                    record.events.append(
-                        {
-                            "timestamp": time.time(),
-                            "url": url,
-                            "verdict": verdict,
-                            "metadata": metadata,
-                        }
-                    )
+                        record.log("warning", url, {"reason": fallback})
+                    record.log(verdict, url, metadata)
 
             seed = CrawlRequest(
                 url=req.url,
@@ -316,16 +303,8 @@ class CrawlServiceApp:
             with record._lock:
                 record.error = summarize_error(str(exc))
                 record.status = "failed"
-                record.events.append(
-                    {
-                        "timestamp": time.time(),
-                        "url": req.url,
-                        "verdict": "failed",
-                        "metadata": {
-                            "error": record.error,
-                            "reason": "Job execution failed",
-                        },
-                    }
+                record.log(
+                    "failed", req.url, {"error": record.error, "reason": "Job execution failed"}
                 )
         finally:
             with record._lock:
@@ -358,8 +337,7 @@ class CrawlServiceApp:
             record.warning = f"{note} {record.warning}" if record.warning else note
 
     def _fallback_reason(self) -> str | None:
-        service = getattr(self.fetcher, "_service", None)
-        return getattr(service, "fallback_reason", None) if service is not None else None
+        return getattr(getattr(self.fetcher, "_service", None), "fallback_reason", None)
 
     def _make_judge(self, req: CrawlJobRequest) -> RelevanceJudge:
         if req.judge == "bm25":
@@ -398,7 +376,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["*"],
-        allow_credentials=True,
+        allow_credentials=False,  # with "*" every site could call this with the user's cookies
         allow_methods=["*"],
         allow_headers=["*"],
     )

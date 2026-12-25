@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 import pytest
 
 from adh.contract import Record, SourceChannel, VerifiabilityTier
-from adh.delivery import datasheet_md, emit_docs, write_dataset
+from adh.delivery import dataset_card_md, datasheet_md, emit_docs, write_dataset
 
 
 def _spec(output_format="jsonl"):
@@ -180,3 +180,9 @@ def test_datasheet_reports_drop_breakdown():
     md = datasheet_md(_spec(), stats)
     assert "accept rate 40.0%" in md
     assert "quality: 1" in md and "jury: 2" in md
+
+
+def test_card_puts_a_large_dataset_in_the_right_size_bucket():
+    card = dataset_card_md(_spec(), {"total_records": 2_000_000})
+
+    assert "1M<n<10M" in card

@@ -56,17 +56,13 @@ class PexelsMediaProvider:
                 f"{PEXELS_API_KEY_ENV} is not set; get a free key at https://www.pexels.com/api/ "
                 "and export it before running media jobs"
             )
-        kwargs = {"api_key": api_key}
-        if client_factory is not None:
-            kwargs["client_factory"] = client_factory
-        return cls(**kwargs)
+        return cls(api_key, client_factory=client_factory or _default_client_factory)
 
     # ------------------------------------------------------------------ search
     def search(
         self, query: str, *, limit: int, media_types: Collection[str] | None = None
     ) -> list[MediaHit]:
-        client = self._ensure_client()
-        response = client.get(
+        response = self._ensure_client().get(
             _SEARCH_PATH, params={"query": query, "per_page": min(limit, _MAX_PER_PAGE)}
         )
         response.raise_for_status()
@@ -76,15 +72,13 @@ class PexelsMediaProvider:
             if rendition is None:
                 continue  # mp4-only pipeline: skip exotic-codec-only entries
             user = video.get("user") or {}
-            page_url = str(video.get("url") or "")
-            tags = tuple(str(t) for t in (video.get("tags") or []))
             hits.append(
                 MediaHit(
                     media_id=str(video.get("id", "")),
-                    page_url=page_url,
+                    page_url=str(video.get("url") or ""),
                     download_url=str(rendition.get("link") or ""),
                     title=str(video.get("title") or query),  # no title field -> query
-                    tags=tags,
+                    tags=tuple(map(str, video.get("tags") or [])),
                     duration_s=float(video.get("duration") or 0.0),
                     width=int(video.get("width") or 0),
                     height=int(video.get("height") or 0),
@@ -97,8 +91,7 @@ class PexelsMediaProvider:
 
     # ---------------------------------------------------------------- download
     def download(self, hit: MediaHit) -> Iterable[bytes]:
-        client = self._ensure_client()
-        with client.stream("GET", hit.download_url) as response:
+        with self._ensure_client().stream("GET", hit.download_url) as response:
             yield from file_bytes(response)
 
     def _ensure_client(self) -> Any:
@@ -110,6 +103,4 @@ class PexelsMediaProvider:
 def _best_mp4_rendition(files: list[dict]) -> dict | None:
     """The widest ``video/mp4`` rendition, or None when the video has none."""
     mp4s = [f for f in files if f.get("file_type") == "video/mp4"]
-    if not mp4s:
-        return None
-    return max(mp4s, key=lambda f: int(f.get("width") or 0))
+    return max(mp4s, key=lambda f: int(f.get("width") or 0), default=None)

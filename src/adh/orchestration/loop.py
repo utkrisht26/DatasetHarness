@@ -20,9 +20,10 @@ any point resumes without redoing paid work.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from adh.channels.base import Channel
 from adh.contract import JobSpec, SourceChannel

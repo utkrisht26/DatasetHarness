@@ -49,13 +49,3 @@ __all__ = [
     # synthesis
     "handoffs_for",
 ]
-
-
-def __getattr__(name: str):
-    # PexelsMediaProvider needs httpx (extra ``adh[media]``) — lazy like the
-    # other optional-extra adapters.
-    if name == "PexelsMediaProvider":
-        from .media.pexels import PexelsMediaProvider
-
-        return PexelsMediaProvider
-    raise AttributeError(name)

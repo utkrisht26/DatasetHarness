@@ -7,8 +7,9 @@ runs autonomous via :class:`AutoApprover`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable, Protocol, runtime_checkable
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from typing import Protocol, runtime_checkable
 
 from .models import FetchPlan, RankedSource
 
@@ -54,45 +55,18 @@ class CallbackApprover:
         return self.callback(plan)
 
 
-@dataclass
-class ThresholdApprover:
-    """Non-interactive policy: approve sources scoring at/above a threshold.
-
-    Useful for batch/headless runs that still want a quality gate without a human.
-    """
-
-    min_score: float = 0.3
-    require_license_ok: bool = True
-    approve_synthesis: bool = True
-
-    def review(self, plan: FetchPlan) -> ApprovalDecision:
-        approved = {
-            s.source_id
-            for s in plan.sources
-            if s.evaluation.score >= self.min_score
-            and (s.evaluation.license_ok or not self.require_license_ok)
-        }
-        return ApprovalDecision(
-            approved_source_ids=frozenset(approved),
-            approve_synthesis=self.approve_synthesis,
-            reason=f"threshold>={self.min_score} license_ok={self.require_license_ok}",
-        )
-
-
 def apply_decision(plan: FetchPlan, decision: ApprovalDecision) -> FetchPlan:
     """Return a new plan containing only the approved sources / synthesis aspects."""
     sources = tuple(s for s in plan.sources if decision.approves(s))
-    synthesis = plan.synthesis_aspects if decision.approve_synthesis else ()
-    notes = list(plan.notes) + [
+    note = (
         f"approval: {len(sources)}/{len(plan.sources)} sources, "
         f"synthesis={'on' if decision.approve_synthesis else 'off'} ({decision.reason})"
-    ]
-    return FetchPlan(
-        job_id=plan.job_id,
+    )
+    return replace(
+        plan,
         sources=sources,
-        synthesis_aspects=synthesis,
-        aspects=plan.aspects,
-        notes=notes,
+        synthesis_aspects=plan.synthesis_aspects if decision.approve_synthesis else (),
+        notes=[*plan.notes, note],
     )
 
 

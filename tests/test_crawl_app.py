@@ -1,4 +1,4 @@
-"""Tests for the crawl microservice (app.py) and its remote client (remote.py).
+"""Tests for the crawl microservice (app.py).
 
 Fully offline: the app is built over a Crawl4AIContentFetcher with an injected fake
 crawler (no browser, no network); HTTP runs through FastAPI's TestClient; the LLM
@@ -12,7 +12,7 @@ import time
 
 from fastapi.testclient import TestClient
 
-from adh.channels.web import Crawl4AIContentFetcher, RemoteContentFetcher
+from adh.channels.web import Crawl4AIContentFetcher
 from adh.channels.web.app import create_app
 from adh.channels.web.internal.relevance import RelevanceJudge
 from adh.llm import TokenUsage
@@ -205,51 +205,3 @@ def test_failed_job_reports_error():
         # a job only fails on an unexpected exception. Either way it terminates.
         assert job["status"] in ("succeeded", "failed")
         assert job["n_pages"] == 0
-
-
-# --------------------------------------------------------------------- remote client
-def test_remote_fetcher_end_to_end_through_http():
-    with TestClient(_make_app(_SITE)) as client:
-        remote = RemoteContentFetcher(
-            client=client,
-            poll_interval=0.01,
-            judge="bm25",
-            content_threshold=0.25,
-            saturation=False,
-        )
-        from adh.channels.web.internal.contracts import CrawlRequest
-
-        pages = remote.fetch_source(
-            CrawlRequest(url="https://ex.com/views/", max_pages=10, keywords=tuple(_KEYWORDS))
-        )
-        urls = {p.url for p in pages}
-        assert "https://ex.com/views/" in urls
-        assert "https://ex.com/donate/" not in urls  # server-side intelligence applied
-
-
-def test_remote_fetcher_feeds_governor_post_hoc():
-    observed: list[str] = []
-
-    class _Gov:
-        def observe(self, aspect_id, text):
-            observed.append(text)
-
-        def should_stop(self, aspect_id):
-            return False
-
-    with TestClient(_make_app(_SITE)) as client:
-        remote = RemoteContentFetcher(
-            client=client, poll_interval=0.01, judge="none", saturation=False
-        )
-        from adh.channels.web.internal.contracts import CrawlRequest, CrawlResponse
-
-        gov = _Gov()
-
-        def hook(resp: CrawlResponse) -> bool:
-            gov.observe("a0", resp.markdown)
-            return not gov.should_stop("a0")
-
-        pages = remote.fetch_source(
-            CrawlRequest(url="https://ex.com/views/", max_pages=10), on_result=hook
-        )
-        assert len(observed) == len(pages) > 0  # coverage accounting intact

@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 from argparse import Namespace
+from pathlib import Path
 
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from adh import cli
 from adh.service.app import create_app
-from adh.service.security import API_KEY_ENV, is_loopback_host
+from adh.service.security import is_loopback_host
+from adh.service.spa import mount_spa
+from adh.settings import SERVICE_API_KEY_ENV
 
 
 class _CrawlService:
@@ -58,7 +62,7 @@ def test_bearer_token_protects_api_but_not_liveness() -> None:
 
 
 def test_api_key_can_come_from_environment(monkeypatch) -> None:
-    monkeypatch.setenv(API_KEY_ENV, "environment-secret")
+    monkeypatch.setenv(SERVICE_API_KEY_ENV, "environment-secret")
     with _client(api_key=None) as client:
         assert client.get("/api/runs").status_code == 401
         assert (
@@ -72,7 +76,7 @@ def test_api_key_can_come_from_environment(monkeypatch) -> None:
 def test_auth_can_be_disabled_explicitly_even_when_environment_has_key(
     monkeypatch,
 ) -> None:
-    monkeypatch.setenv(API_KEY_ENV, "environment-secret")
+    monkeypatch.setenv(SERVICE_API_KEY_ENV, "environment-secret")
     with _client(api_key="") as client:
         assert client.get("/api/runs").status_code == 200
         assert client.get("/api/healthz").json()["auth_enabled"] is False
@@ -95,15 +99,38 @@ def test_loopback_host_detection_is_conservative() -> None:
 
 
 def test_cli_refuses_unauthenticated_non_loopback_bind(monkeypatch, tmp_path, capsys) -> None:
-    monkeypatch.delenv(API_KEY_ENV, raising=False)
+    monkeypatch.delenv(SERVICE_API_KEY_ENV, raising=False)
     args = Namespace(
         host="0.0.0.0",
         port=8000,
         runs_dir=str(tmp_path),
         discovery_model=None,
         no_llm=True,
+        local=False,
         allow_unauthenticated=False,
     )
 
     assert cli._cmd_serve(args) == 2
     assert "refusing unauthenticated service" in capsys.readouterr().err
+
+
+def test_frontend_route_serves_nothing_outside_the_build(tmp_path) -> None:
+    """It needs no key, so ``/..`` or ``//etc/passwd`` would hand out any file here."""
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("the app")
+    (dist / "logo.svg").write_text("the logo")
+    secret = tmp_path / ".env"
+    secret.write_text("ADH_API_KEY=secret")
+    (dist / "link").symlink_to(secret)
+    app = FastAPI()
+    mount_spa(app, str(dist))
+    [route] = [r for r in app.routes if getattr(r, "path", "") == "/{catchall:path}"]
+
+    def served(path: str) -> str:
+        return Path(route.endpoint(path).path).read_text()
+
+    assert served("logo.svg") == "the logo"
+    assert served("runs/abc") == "the app"
+    for path in ("../.env", "assets/../../.env", str(secret), "link"):
+        assert served(path) == "the app"

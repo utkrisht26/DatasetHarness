@@ -43,7 +43,6 @@ class MediaProbeResult:
     duration_s: float | None
     width: int | None
     height: int | None
-    fps: float | None = None  # TODO: stts-derived frame rate
     media_type: str = "video"  # "video" | "jpeg" | "png" | "gif" | "webp"
     animated: bool = False  # GIF-only signal; never inferred for other types
     container: str = "mp4"  # of a video: "mp4" | "webm"

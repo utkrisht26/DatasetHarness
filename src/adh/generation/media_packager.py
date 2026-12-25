@@ -25,7 +25,7 @@ from adh.contract import JobSpec, MediaRef
 from adh.corpus import CorpusStore
 from adh.provenance import sha256_prefixed
 
-from .models import Candidate, SeedPoint, make_candidate_id
+from .models import Candidate, SeedPoint
 
 logger = logging.getLogger(__name__)
 
@@ -100,24 +100,17 @@ def package_asset(seed: SeedPoint, *, spec: JobSpec) -> Candidate | None:
     )
     caption = _caption_from(meta)
     input_text = f"{seed.topic}: asset {sha[:8]}" if seed.topic else f"asset {sha[:8]}"
-    return Candidate(
-        candidate_id=make_candidate_id(seed.job_id, seed.aspect_id, input_text, caption),
-        job_id=seed.job_id,
-        aspect_id=seed.aspect_id,
-        verifiability_tier=spec.verifiability_tier,
+    return Candidate.from_seed(
+        seed,
+        spec,
         input=input_text,
         output=caption,
-        source_channel=seed.source_channel,
         source_url=meta.get("url") or seed.source_url,
         source_license=meta.get("license") or seed.source_license,
         source_sha256=sha or None,
-        derived_from=seed.derived_from,
         model_id=MediaPackager.model_id,
         prompt_hash=sha256_prefixed(caption),
-        generation_params=dict(spec.generation_params),
         pipeline_step="media-packaging",
-        language=spec.languages[0] if spec.languages else "en",
-        task_category=spec.task_categories[0] if spec.task_categories else None,
         media=media,
         staged_path=str(clip.resolve()),
     )

@@ -126,7 +126,6 @@ def test_missing_browser_falls_back_to_plain_http():
         r = svc.crawl(CrawlRequest(url="https://ex.com/a"))
         assert r.error is None and r.markdown == "# hello"
         assert r.fetched_via == "http"
-        assert svc.browser_missing
         assert "plain HTTP" in (svc.fallback_reason or "")
         # The next request skips the (known-missing) browser entirely.
         r2 = svc.crawl(CrawlRequest(url="https://ex.com/a"))

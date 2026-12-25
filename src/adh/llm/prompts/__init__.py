@@ -65,7 +65,6 @@ from .generation import (
 )
 from .judge import (
     MAX_CHECKS,
-    JUDGE_DEFAULT_RUBRIC,
     JUDGE_CHECK_STATEMENTS,
     JUDGE_REPEATS,
     JUDGE_MISSING,
@@ -113,7 +112,6 @@ __all__ = [
     "GENERATION_SHAPE_HARD_CODE",
     "GENERATION_SYSTEM",
     "JUDGE_CANDIDATES",
-    "JUDGE_DEFAULT_RUBRIC",
     "JUDGE_CHECK_STATEMENTS",
     "JUDGE_REPEATS",
     "JUDGE_MISSING",

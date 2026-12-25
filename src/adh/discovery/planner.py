@@ -223,14 +223,6 @@ class ModelPlanner:
             for n in range(1, len(batch) + 1)
         ]
 
-    def assess_candidate(
-        self, *, target_shape: str, keywords: tuple[str, ...], sample_text: str
-    ) -> CandidateAssessment:
-        """Media hits: word overlap only. Whoever captions the asset looks at its pixels."""
-        return self._lexical.assess_candidate(
-            target_shape=target_shape, keywords=keywords, sample_text=sample_text
-        )
-
     def domain_is_model_known(self, aspect: AspectDraft) -> bool:
         """Always: asked only for jobs that allow synthesis, about topics with no source.
 

@@ -34,7 +34,7 @@ class TokenUsage:
     def total_tokens(self) -> int:
         return self.input_tokens + self.output_tokens
 
-    def __add__(self, other: "TokenUsage") -> "TokenUsage":
+    def __add__(self, other: TokenUsage) -> TokenUsage:
         if self.cost_usd is None and other.cost_usd is None:
             cost = None
         else:
@@ -54,7 +54,7 @@ class TokenUsage:
         }
 
     @classmethod
-    def from_message(cls, message: Any) -> "TokenUsage":
+    def from_message(cls, message: Any) -> TokenUsage:
         """Extract usage from a LangChain response message (or anything resembling one).
 
         Prefers the provider-normalised ``usage_metadata``; falls back to the raw

@@ -37,7 +37,7 @@ from adh.contract import (
     resolved_media_types,
 )
 from adh.contract.licenses import normalize_license
-from adh.junk import is_junk_source
+from adh.junk import is_junk_source, matches_domain
 from adh.llm import (
     AspectDraft,
     CandidateAssessment,
@@ -107,7 +107,6 @@ class DiscoveryConfig:
     max_media_hits_per_query: int = 20  # one page of the smallest media API
     dataset_shape_threshold: float = 0.35  # reuse a dataset only if it plausibly matches
     web_shape_threshold: float = 0.15  # crawl when no dataset, lower bar
-    media_shape_threshold: float = 0.15  # stock clips: same low bar as crawling
     # ranking weights
     w_shape: float = 0.5
     w_quality: float = 0.3
@@ -148,7 +147,6 @@ class _WebStage:
 
     def report(self, *, worth_reading: int) -> list[str]:
         """The yield in plain words, and any engine that did not answer."""
-        notes = [f"{name} search failed: {why}" for name, why in self.search.problems.items()]
         if not self.search.engines:
             return [
                 "no web search engine fits this job's language and licences; set "
@@ -157,7 +155,7 @@ class _WebStage:
         found = self.judged + sum(self.skipped.values())
         skipped = ", ".join(f"{n} {why}" for why, n in self.skipped.most_common())
         return [
-            *notes,
+            *(f"{name} search failed: {why}" for name, why in self.search.problems.items()),
             f"web search: {self.asked} queries found {found} pages; "
             + (f"skipped {skipped}; " if skipped else "")
             + f"judged {self.judged}, {worth_reading} worth reading",
@@ -227,7 +225,7 @@ class SourceDiscoveryAgent:
         notes: list[str] = []
 
         if spec.discovery.mode == DiscoveryMode.FIXED:
-            return self._fixed_plan(spec, job_id, notes)
+            return fixed_plan(spec, job_id, notes)
 
         self._cache = JsonCache(Path(work_dir) / RESEARCH_CACHE)
         if isinstance(self.llm, _KeepsReplies) and self.llm.cache is None:
@@ -238,7 +236,7 @@ class SourceDiscoveryAgent:
 
         return FetchPlan(
             job_id=job_id,
-            sources=tuple(self._dedupe_and_rank(found)),
+            sources=tuple(dedupe_and_rank(found)),
             synthesis_aspects=tuple(synthesis_aspects),
             aspects=tuple(aspects),
             notes=notes,
@@ -260,14 +258,14 @@ class SourceDiscoveryAgent:
         found, _ = self._research([retry], spec, skipped, exclude=seen)
         fresh = [s for s in found if s.candidate.locator not in seen]
         searched = replace(aspect, queries=tuple(dict.fromkeys((*aspect.queries, *fresh_queries))))
-        notes = (
-            list(existing.notes)
-            + [f"re-discovery for aspect {aspect.aspect_id!r}: +{len(fresh)} candidate(s)"]
-            + [n for n in skipped if n not in existing.notes]
-        )
+        notes = [
+            *existing.notes,
+            f"re-discovery for aspect {aspect.aspect_id!r}: +{len(fresh)} candidate(s)",
+            *(n for n in skipped if n not in existing.notes),
+        ]
         return FetchPlan(
             job_id=job_id,
-            sources=tuple(self._dedupe_and_rank([*existing.sources, *fresh])),
+            sources=tuple(dedupe_and_rank([*existing.sources, *fresh])),
             synthesis_aspects=existing.synthesis_aspects,
             aspects=tuple(
                 searched if a.aspect_id == aspect.aspect_id else a for a in existing.aspects
@@ -281,11 +279,7 @@ class SourceDiscoveryAgent:
         records, share = spec.target_size.records, self.config.records_per_aspect
         if records is not None and share is not None:
             limit = min(limit, max(2, -(-records // share)))
-        drafts = self.llm.decompose(
-            self._goal_text(spec),
-            max_aspects=limit,
-            modality=spec.modality,
-        )
+        drafts = self.llm.decompose(goal_text(spec), max_aspects=limit, modality=spec.modality)
         return [
             Aspect(
                 aspect_id=f"a{i}",
@@ -310,14 +304,6 @@ class SourceDiscoveryAgent:
                 draft, n=self.config.queries_per_aspect, modality=spec.modality, tried=tried
             )
         )
-
-    @staticmethod
-    def _goal_text(spec: JobSpec) -> str:
-        return goal_text(spec)
-
-    @staticmethod
-    def _target_shape(spec: JobSpec) -> str:
-        return target_shape(spec)
 
     def _persist_search_plan(
         self,
@@ -371,8 +357,7 @@ class SourceDiscoveryAgent:
             "channels": sorted(channel.value for channel in enabled),
         }
         with telemetry.span("planning", "search_plan", attributes=attributes):
-            with path.open("w", encoding="utf-8") as stream:
-                json.dump(payload, stream, indent=2)
+            path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
     # ------------------------------------------------------------------ research
     def _research(
@@ -447,11 +432,8 @@ class SourceDiscoveryAgent:
                 busy = exc
                 notes.append(f"aspect {aspect.aspect_id!r}: nothing found while busy: {exc}")
                 continue
-            passing = [
-                s for s in media if s.evaluation.shape_match >= self.config.media_shape_threshold
-            ]
-            found.extend(self._rank_and_limit(passing))
-            if not passing:
+            found.extend(self._rank_and_limit(media))
+            if not media:
                 notes.append(
                     f"aspect {aspect.aspect_id!r} routed to MEDIA but produced no sources "
                     "(no media provider configured, or no clips passed evaluation) — coverage gap"
@@ -558,7 +540,7 @@ class SourceDiscoveryAgent:
                 web.skipped["repeats"] += 1
                 continue
             web.seen.add(key)
-            if not self._domain_allowed(hit.url, spec):
+            if not domain_allowed(hit.url, spec):
                 web.skipped["on excluded domains"] += 1
                 continue
             junk = is_junk_source(
@@ -610,7 +592,6 @@ class SourceDiscoveryAgent:
         out: list[RankedSource] = []
         busy: SourceExhaustedError | None = None
         for query in dict.fromkeys(q.strip() for q in queries if q.strip()):
-            source_id = f"{aspect.aspect_id}:media:{'-'.join(query.lower().split())}"
             if query in exclude:
                 continue
             try:
@@ -636,11 +617,10 @@ class SourceDiscoveryAgent:
                         ", ".join(spec.allowed_licenses),
                     )
                 continue
-            share = len(usable) / len(hits)
             licenses = Counter(normalize_license(hit.license) for hit in usable)
             examples = ", ".join(hit.title for hit in usable[:3] if hit.title)
             cand = CandidateSource(
-                source_id=source_id,
+                source_id=f"{aspect.aspect_id}:media:{'-'.join(query.lower().split())}",
                 channel=SourceChannel.MEDIA,
                 locator=query,
                 title=f"{len(usable)} asset(s) for “{query}”",
@@ -649,27 +629,14 @@ class SourceDiscoveryAgent:
                 license=licenses.most_common(1)[0][0],
                 discovered_via=query,
             )
-            score = score_candidate(
+            assessment = CandidateAssessment(
                 shape_match=1.0,
-                quality=share,
+                quality=len(usable) / len(hits),
                 est_yield=len(usable),
-                channel=SourceChannel.MEDIA,
-                license_ok=True,
-                freshness_ok=True,
-                config=self.config,
-            )
-            evaluation = SourceEvaluation(
-                source_id=source_id,
-                shape_match=1.0,
-                quality=share,
-                license_ok=True,
-                freshness_ok=True,
-                estimated_yield=len(usable),
-                score=round(score, 4),
                 notes=f"{len(usable)} of {len(hits)} hits have a usable licence: "
                 + ", ".join(f"{name} ×{n}" for name, n in licenses.most_common()),
             )
-            out.append(RankedSource(candidate=cand, evaluation=evaluation))
+            out.append(rank_source(cand, assessment, spec, self.config))
         if busy and not out:
             raise busy
         return out
@@ -692,74 +659,19 @@ class SourceDiscoveryAgent:
                 )
                 for h in hits
             ],
-            goal=self._goal_text(spec),
-            target_shape=self._target_shape(spec),
+            goal=goal_text(spec),
+            target_shape=target_shape(spec),
         )
         return [
-            self._ranked(hit.candidate, assessment, spec)
+            rank_source(hit.candidate, assessment, spec, self.config)
             for hit, assessment in zip(hits, assessments, strict=True)
         ]
 
-    def _evaluate(
-        self, cand: CandidateSource, draft: AspectDraft, spec: JobSpec, sample_text: str
-    ) -> RankedSource:
-        """Judge one media hit from its title and tags."""
-        assessment = self.llm.assess_candidate(
-            target_shape=self._target_shape(spec),
-            keywords=draft.keywords,
-            sample_text=sample_text,
-        )
-        return self._ranked(cand, assessment, spec)
-
-    def _ranked(
-        self, cand: CandidateSource, assessment: CandidateAssessment, spec: JobSpec
-    ) -> RankedSource:
-        """Add the verdicts that stay harness-side: license, freshness, score."""
-        lic_ok = license_ok(cand.license, spec)
-        fresh_ok = freshness_ok(cand.published, spec)
-        score = score_candidate(
-            shape_match=assessment.shape_match,
-            quality=assessment.quality,
-            est_yield=assessment.est_yield,
-            channel=cand.channel,
-            license_ok=lic_ok,
-            freshness_ok=fresh_ok,
-            config=self.config,
-        )
-        evaluation = SourceEvaluation(
-            source_id=cand.source_id,
-            shape_match=assessment.shape_match,
-            quality=assessment.quality,
-            license_ok=lic_ok,
-            freshness_ok=fresh_ok,
-            estimated_yield=assessment.est_yield,
-            score=round(score, 4),
-            notes=assessment.notes,
-        )
-        return RankedSource(candidate=cand, evaluation=evaluation)
-
-    # ------------------------------------------------------------------ filters
-    def _license_ok(self, license_: str | None, spec: JobSpec) -> bool:
-        return license_ok(license_, spec)
-
-    def _freshness_ok(self, published: str | None, spec: JobSpec) -> bool:
-        return freshness_ok(published, spec)
-
-    def _domain_allowed(self, url: str, spec: JobSpec) -> bool:
-        return domain_allowed(url, spec)
-
     # ------------------------------------------------------------------ rank
-    def _dedupe_and_rank(self, sources: list[RankedSource]) -> list[RankedSource]:
-        return dedupe_and_rank(sources)
-
     def _rank_and_limit(self, sources: list[RankedSource]) -> list[RankedSource]:
         """Keep the best unique candidates within the per-aspect search budget."""
         limit = max(self.config.max_candidates_per_aspect, 0)
-        return self._dedupe_and_rank(sources)[:limit]
-
-    # ------------------------------------------------------------------ fixed
-    def _fixed_plan(self, spec: JobSpec, job_id: str, notes: list[str]) -> FetchPlan:
-        return fixed_plan(spec, job_id, notes)
+        return dedupe_and_rank(sources)[:limit]
 
 
 # ------------------------------------------------------------- shared verdicts
@@ -800,11 +712,9 @@ def freshness_ok(published: str | None, spec: JobSpec) -> bool:
 def domain_allowed(url: str, spec: JobSpec) -> bool:
     host = (urlparse(url).hostname or "").lower()
     c = spec.discovery.constraints
-    if any(host == d.lower() or host.endswith("." + d.lower()) for d in c.exclude_domains):
+    if matches_domain(host, c.exclude_domains):
         return False
-    if c.include_domains:
-        return any(host == d.lower() or host.endswith("." + d.lower()) for d in c.include_domains)
-    return True
+    return not c.include_domains or matches_domain(host, c.include_domains)
 
 
 def score_candidate(
@@ -827,6 +737,34 @@ def score_candidate(
     if not freshness_ok:
         base -= config.freshness_penalty
     return max(base, 0.0)
+
+
+def rank_source(
+    cand: CandidateSource, assessment: CandidateAssessment, spec: JobSpec, config: DiscoveryConfig
+) -> RankedSource:
+    """Add the verdicts that stay harness-side: license, freshness, score."""
+    verdicts = {
+        "license_ok": license_ok(cand.license, spec),
+        "freshness_ok": freshness_ok(cand.published, spec),
+    }
+    score = score_candidate(
+        shape_match=assessment.shape_match,
+        quality=assessment.quality,
+        est_yield=assessment.est_yield,
+        channel=cand.channel,
+        config=config,
+        **verdicts,
+    )
+    evaluation = SourceEvaluation(
+        source_id=cand.source_id,
+        shape_match=assessment.shape_match,
+        quality=assessment.quality,
+        estimated_yield=assessment.est_yield,
+        score=round(score, 4),
+        notes=assessment.notes,
+        **verdicts,
+    )
+    return RankedSource(candidate=cand, evaluation=evaluation)
 
 
 def dedupe_and_rank(sources: list[RankedSource]) -> list[RankedSource]:

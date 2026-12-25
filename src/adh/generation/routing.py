@@ -29,8 +29,9 @@ from __future__ import annotations
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
+from functools import partial
 
 from adh.llm import ModelUnavailableError, Outage, as_unavailable
 
@@ -45,8 +46,8 @@ _FRONTIER_DIFFICULTIES = frozenset({"advanced"})
 # escalation — a single-tier ladder otherwise has zero tolerance, and one bad upstream
 # minute can silently zero out an entire build. Empty-but-clean results are NOT
 # retried: that is a quality verdict, not a fault.
-_TIER_ATTEMPTS = 3
-_RETRY_BACKOFF_SECONDS = (0.5, 1.0)
+_RETRY_BACKOFF_SECONDS = (0.5, 1.0)  # one wait before each retry
+_TIER_ATTEMPTS = len(_RETRY_BACKOFF_SECONDS) + 1
 _sleep = time.sleep  # indirection so tests can fast-forward the backoff
 
 
@@ -79,11 +80,7 @@ class RoutedGenerator:
             if candidates:
                 return candidates
             if candidates is None:
-                logger.warning(
-                    "generation tier%d could not serve seed %s",
-                    index,
-                    seed.seed_id,
-                )
+                logger.warning("generation tier%d could not serve seed %s", index, seed.seed_id)
             else:
                 logger.info("generation tier%d returned nothing for seed %s", index, seed.seed_id)
             if index + 1 < len(self.tiers):
@@ -117,9 +114,8 @@ class RoutedGenerator:
                     self._outage = outage
                     if outage.kind is Outage.PERMANENT:
                         break
-                if attempt < _TIER_ATTEMPTS - 1 and _RETRY_BACKOFF_SECONDS:
-                    delay = _RETRY_BACKOFF_SECONDS[min(attempt, len(_RETRY_BACKOFF_SECONDS) - 1)]
-                    _sleep(delay)
+                if attempt < len(_RETRY_BACKOFF_SECONDS):
+                    _sleep(_RETRY_BACKOFF_SECONDS[attempt])
         return None
 
     def _tier(self, index: int) -> Generator:
@@ -132,13 +128,11 @@ class RoutedGenerator:
 
 def routed_from_models(model_ids, usage=None) -> tuple[Callable[[], LlmGenerator], ...]:
     """Lazy per-model constructors so an unused frontier tier never builds."""
-    return tuple(lambda mid=mid, u=usage: LlmGenerator(model_id=mid, usage=u) for mid in model_ids)
+    return tuple(partial(LlmGenerator, model_id=mid, usage=usage) for mid in model_ids)
 
 
 def routed_captioners(model_ids, usage=None) -> tuple[Callable[[], Generator], ...]:
     """The same ladder for media jobs: vision models that caption the asset itself."""
     from .captioner import VisionCaptioner
 
-    return tuple(
-        lambda mid=mid, u=usage: VisionCaptioner(model_id=mid, usage=u) for mid in model_ids
-    )
+    return tuple(partial(VisionCaptioner, model_id=mid, usage=usage) for mid in model_ids)

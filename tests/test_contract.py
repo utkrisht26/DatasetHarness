@@ -148,13 +148,6 @@ def test_auto_mode_allows_no_seeds():
     assert d.approval_gate is True
 
 
-def test_synthesis_only_detected():
-    d = Discovery(channels=[SourceChannel.SYNTHESIS])
-    assert d.is_synthesis_only is True
-    d2 = Discovery(channels=[SourceChannel.WEB, SourceChannel.SYNTHESIS])
-    assert d2.is_synthesis_only is False
-
-
 # ---------------------------------------------------------------- loader + fs checks
 def test_load_example_spec(example_spec_path):
     spec = load_job_spec(example_spec_path)

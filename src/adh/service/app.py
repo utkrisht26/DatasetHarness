@@ -23,7 +23,6 @@ from adh.channels.web.browser_setup import BrowserPreflight
 from adh.runtime import (
     live_agent_factory as _live_agent_factory,
     live_channels as _live_channels,
-    live_ports as _live_ports,  # noqa: F401  # re-exported for callers/tests that patch it
 )
 from adh.settings import get_settings
 
