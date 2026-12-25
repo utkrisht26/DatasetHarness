@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from itertools import accumulate
 
+from jsonschema import Draft202012Validator
+
 from adh.contract import JobSpec, Record, RecordValidationError, validate_record
 from adh.generation import Candidate
 from adh.provenance import sha256_hex
@@ -38,7 +40,7 @@ def build_record(
     candidate: Candidate,
     *,
     spec: JobSpec,
-    schema: dict | None,
+    schema: dict | Draft202012Validator | None,
     verdict: Verdict,
     dedup: DedupAssignment,
     contaminated: bool,

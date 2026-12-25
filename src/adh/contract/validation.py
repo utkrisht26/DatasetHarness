@@ -165,16 +165,27 @@ def check_job_spec(spec: JobSpec, *, base_dir: Path | None = None) -> Validation
     return report
 
 
+def record_validator(schema: dict) -> jsonschema.Draft202012Validator:
+    """What :func:`validate_record` checks records of ``schema`` with; build it once per job.
+
+    The schema itself is checked here, which takes far longer than checking a record (12 ms
+    against 0.2 for the QA schema).
+    """
+    jsonschema.Draft202012Validator.check_schema(schema)
+    return jsonschema.Draft202012Validator(schema)
+
+
 def validate_record(
     record: Record | dict,
     *,
-    schema: dict | None = None,
+    schema: dict | jsonschema.Draft202012Validator | None = None,
 ) -> Record:
     """Validate one record at the emission boundary.
 
     Checks the base :class:`Record` Pydantic model and, when given, the per-job JSON
-    Schema. Raises :class:`RecordValidationError` (carrying the offending payload) on
-    failure so callers can route it to the dead-letter store.
+    Schema: the schema, or :func:`record_validator` of it. Raises
+    :class:`RecordValidationError` (carrying the offending payload) on failure so callers
+    can route it to the dead-letter store.
     """
     try:
         model = record if isinstance(record, Record) else Record.model_validate(record)
@@ -186,12 +197,9 @@ def validate_record(
         ) from exc
 
     if schema is not None:
-        payload = model.model_dump(mode="json")
-        try:
-            jsonschema.validate(
-                instance=payload, schema=schema, cls=jsonschema.Draft202012Validator
-            )
-        except jsonschema.ValidationError as exc:
+        validator = record_validator(schema) if isinstance(schema, dict) else schema
+        errors = validator.iter_errors(model.model_dump(mode="json"))
+        if (exc := jsonschema.exceptions.best_match(errors)) is not None:
             raise RecordValidationError(
                 f"record failed per-job JSON Schema at {list(exc.absolute_path)}: {exc.message}",
                 record=record,

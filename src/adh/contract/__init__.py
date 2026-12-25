@@ -32,6 +32,7 @@ from .validation import (
     check_job_spec,
     get_verifier_hook,
     load_record_schema,
+    record_validator,
     spec_base_dir,
     validate_record,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "RecordValidationError",
     "check_job_spec",
     "validate_record",
+    "record_validator",
     "load_record_schema",
     "spec_base_dir",
     "get_verifier_hook",
