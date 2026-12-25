@@ -76,8 +76,10 @@ class DedupIndex:
         self._reps: list[tuple[frozenset[str], str]] = []  # pure-Python fallback
         if deduper.method != "exact":
             try:
-                from datasketch import MinHashLSH
+                from datasketch import MinHash, MinHashLSH
 
+                # Copied for each text, so that its random permutations are drawn once.
+                self._empty = MinHash(num_perm=deduper.num_perm)
                 self._lsh = MinHashLSH(threshold=deduper.jaccard, num_perm=deduper.num_perm)
             except ImportError:
                 logger.info("datasketch not installed; using pure-Python near-dedup fallback")
@@ -99,14 +101,11 @@ class DedupIndex:
         return DedupAssignment(f"clu-{digest[:12]}", known)
 
     def _add_datasketch(self, text: str) -> DedupAssignment:
-        from datasketch import MinHash
-
         shingles = word_ngrams(text, self._d.ngram)
         if not shingles:
             return DedupAssignment(f"clu-{sha256_hex(text)[:12]}", False)
-        m = MinHash(num_perm=self._d.num_perm)
-        for s in shingles:
-            m.update(s.encode("utf-8"))
+        m = self._empty.copy()
+        m.update_batch([s.encode("utf-8") for s in shingles])
         matches = self._lsh.query(m)
         if matches:
             assignment = DedupAssignment(self._cluster_of[matches[0]], True)
