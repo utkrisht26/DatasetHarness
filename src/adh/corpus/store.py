@@ -8,7 +8,7 @@ default for offline runs and tests.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -43,6 +43,11 @@ class LocalCorpusStore:
     """Filesystem-backed, content-addressed corpus store."""
 
     root: Path
+    # job id -> (when its folder last changed, bytes in it), so that asking for the size
+    # before every seed and source does not read every file again
+    _sizes: dict[str, tuple[int, int]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
@@ -60,6 +65,7 @@ class LocalCorpusStore:
             tmp = path.with_suffix(".tmp")
             tmp.write_text(content, encoding="utf-8")
             tmp.replace(path)
+            self._sizes.pop(job_id, None)  # two writes can fall into one tick of the clock
         return str(path)
 
     def get(self, content_uri: str) -> str:
@@ -72,8 +78,12 @@ class LocalCorpusStore:
         d = self.root / job_id / "blobs"
         if not d.exists():
             return 0.0
-        total = sum(f.stat().st_size for f in d.glob("*.txt"))
-        return total / (1024 * 1024)
+        changed = d.stat().st_mtime_ns
+        known = self._sizes.get(job_id)
+        if known is None or known[0] != changed:
+            known = changed, sum(f.stat().st_size for f in d.glob("*.txt"))
+            self._sizes[job_id] = known
+        return known[1] / (1024 * 1024)
 
 
 def offload(
