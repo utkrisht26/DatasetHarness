@@ -19,6 +19,7 @@ from adh.contract import (
     get_verifier_hook,
     load_job_spec,
     load_record_schema,
+    record_validator,
     validate_record,
 )
 from adh.contract.families import distinct_families, model_family
@@ -244,3 +245,13 @@ def test_synthesis_record_has_null_source_url():
     rec["source_url"] = None
     model = validate_record(rec)
     assert model.source_url is None
+
+
+def test_records_of_one_schema_share_its_check(repo_root, monkeypatch):
+    """Checking the schema again for every record took most of a build's own time."""
+    schema = load_record_schema("./schemas/qa_record.schema.json", base_dir=repo_root)
+    validator = record_validator(schema)
+    monkeypatch.setattr(type(validator), "check_schema", lambda *_: pytest.fail("checked again"))
+    assert validate_record(_good_record(), schema=validator).record_id == "r1"
+    with pytest.raises(RecordValidationError, match="per-job JSON Schema"):
+        validate_record({**_good_record(), "input": ""}, schema=validator)

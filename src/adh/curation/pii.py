@@ -177,10 +177,32 @@ class PresidioRedactor:
         if unknown:
             raise ConfigurationError(f"unsupported PII entity type(s): {', '.join(unknown)}")
         self._threshold = score_threshold
+        named = self._analyzer.nlp_engine.get_supported_entities()  # PERSON, LOCATION, ...
+        self._names_wanted = not set(self.entities).isdisjoint(named)
+
+    def _read(self, text: str):
+        """What the language model makes of ``text``, without looking for names in it.
+
+        Finding names takes longer than the rest of the check. Only the types that are names
+        use it; the others are patterns, scored by the base forms of the words around them.
+        """
+        from presidio_analyzer.nlp_engine import NlpArtifacts
+
+        engine = self._analyzer.nlp_engine
+        doc = engine.nlp["en"](text, disable=["ner"])
+        return NlpArtifacts(
+            entities=[],
+            tokens=doc,
+            tokens_indices=[token.idx for token in doc],
+            lemmas=[token.lemma_ for token in doc],
+            nlp_engine=engine,
+            language="en",
+        )
 
     def analyze(self, text: str) -> list[PIIEntity]:
         results = self._analyzer.analyze(
             text=text,
+            nlp_artifacts=None if self._names_wanted else self._read(text),
             language="en",
             entities=list(self.entities),
             score_threshold=self._threshold,

@@ -35,6 +35,7 @@ from adh.contract import (
     get_verifier_hook,
     is_media_modality,
     load_record_schema,
+    record_validator,
 )
 from adh.corpus import CorpusChunk, CorpusStore, LocalCorpusStore, SynthesisHandoff
 from adh.curation import (
@@ -632,13 +633,14 @@ def _curate(kept, *, spec, schema, schema_base_dir, redactor=None, notes=None):
     records: list[Record] = []
     accepted_aspects: list[str] = []
     duplicates = 0
+    validator = None if schema is None else record_validator(schema)
     for (cand, verdict), flag, assign in zip(survivors, contaminated_flags, assigns):
         if assign.is_duplicate:
             duplicates += 1
             continue  # deduplicated dataset: keep the shard's representative, drop near-dups
         try:
             record = build_record(
-                cand, spec=spec, schema=schema, verdict=verdict, dedup=assign, contaminated=flag
+                cand, spec=spec, schema=validator, verdict=verdict, dedup=assign, contaminated=flag
             )
         except RecordValidationError as exc:
             dead.append(dead_letter_row(cand, exc))

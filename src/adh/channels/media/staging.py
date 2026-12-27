@@ -45,6 +45,7 @@ class MediaStagingStore:
     def __init__(self, root: Path | str, *, max_bytes: int | None = None) -> None:
         self.root = Path(root)
         self.max_bytes = max_bytes
+        self._used: int | None = None  # bytes staged, counted on first need and kept up
 
     # ---------------------------------------------------------------- public
     def stage(
@@ -93,6 +94,8 @@ class MediaStagingStore:
 
         sha = digest.hexdigest()
         dest = job_dir / f"{sha}.{ext}"
+        if self._used is not None and not dest.exists():
+            self._used += written
         os.replace(tmp, dest)  # atomic; re-staging identical content overwrites in place
         # Every clip carries a sidecar; re-staging without metadata never clobbers
         # a richer one written by an earlier acquisition.
@@ -136,7 +139,9 @@ class MediaStagingStore:
     def _free_bytes(self) -> int:
         if self.max_bytes is None:
             return 1 << 62
-        return max(self.max_bytes - self._usage(), 0)
+        if self._used is None:
+            self._used = self._usage()
+        return max(self.max_bytes - self._used, 0)
 
     def _preflight(self, incoming: int) -> None:
         if self.max_bytes is not None and incoming > self._free_bytes():

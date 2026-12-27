@@ -61,6 +61,16 @@ def test_recorder_orders_events_and_redacts_secrets(tmp_path):
     assert read_telemetry(tmp_path, after_sequence=1) == [events[1]]
 
 
+def test_reading_skips_a_line_that_a_kill_cut_short(tmp_path):
+    recorder = TelemetryRecorder(tmp_path, "run-1")
+    recorder.emit("discovery", "first")
+    with recorder.path.open("ab") as stream:
+        stream.write('{"schema_version":1,"sequence":2,"event":"é'.encode()[:-1] + b"\n")
+    recorder.emit("discovery", "second")
+    assert [event["event"] for event in read_telemetry(tmp_path)] == ["first", "second"]
+    assert [e["event"] for e in read_telemetry(tmp_path, after_sequence=1)] == ["second"]
+
+
 def test_span_records_failure_and_duration(tmp_path):
     recorder = TelemetryRecorder(tmp_path, "run-1")
 

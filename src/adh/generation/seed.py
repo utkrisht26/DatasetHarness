@@ -36,6 +36,7 @@ from typing import Protocol, runtime_checkable
 from adh.contract import JobSpec, SourceChannel, is_media_modality
 from adh.corpus import CorpusChunk, SynthesisHandoff
 from adh.discovery.models import Aspect
+from adh.overlap import OverlapIndex
 
 from .models import DEFAULT_DIFFICULTIES, DEFAULT_PERSONAS, SeedPoint
 
@@ -386,6 +387,7 @@ class NoveltyGate:
     threshold: float = 0.7
     ngram: int = 3
     _seen: list[frozenset] = field(default_factory=list)
+    _seen_with: OverlapIndex = field(default_factory=OverlapIndex, repr=False)
 
     def _shingles(self, text: str) -> frozenset:
         tokens = _WORD_RE.findall((text or "").lower())
@@ -399,12 +401,14 @@ class NoveltyGate:
         sh = self._shingles(text)
         if not sh:
             return False
-        for prev in self._seen:
+        for n in self._seen_with.near(sh, self.threshold):
+            prev = self._seen[n]
             inter = len(sh & prev)
             union = len(sh | prev)
             if union and inter / union >= self.threshold:
                 return False
         self._seen.append(sh)
+        self._seen_with.add(sh)
         return True
 
 

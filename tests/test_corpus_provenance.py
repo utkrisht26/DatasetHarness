@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -33,6 +34,20 @@ def test_store_size_mb_grows(tmp_path):
     assert store.size_mb("job1") == 0.0
     store.put("job1", "x" * 1024)
     assert store.size_mb("job1") > 0.0
+
+
+def test_store_size_follows_every_write_and_reads_files_once(tmp_path, monkeypatch):
+    """The size is asked for before every seed; a big corpus was read again each time."""
+    store = LocalCorpusStore(tmp_path)
+    for n in range(1, 30):  # faster than the file system's clock ticks
+        store.put("job1", f"{n:04d}" * 256)
+        assert store.size_mb("job1") * 1024 == n
+    LocalCorpusStore(tmp_path).put("job1", "y" * 1024)  # written by someone else
+    os.utime(tmp_path / "job1" / "blobs", ns=(1, 1))
+    assert store.size_mb("job1") * 1024 == 30
+
+    monkeypatch.setattr(Path, "glob", lambda *_: pytest.fail("read the folder again"))
+    assert store.size_mb("job1") * 1024 == 30
 
 
 def test_offload_keeps_only_preview(tmp_path):

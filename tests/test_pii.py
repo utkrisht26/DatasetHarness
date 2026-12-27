@@ -332,3 +332,25 @@ def test_pii_entities_env_override_reaches_the_redactor(monkeypatch):
 def test_unknown_pii_entity_fails_fast():
     with pytest.raises(ConfigurationError, match="NOT_AN_ENTITY"):
         _presidio_redactor(entities=["EMAIL_ADDRESS", "NOT_AN_ENTITY"])
+
+
+def test_names_are_looked_for_only_when_asked_for():
+    """Finding them takes most of the time, and the default types do not use them."""
+    text = "Angela Merkel (angela@example.org), phone number (212) 736-5000."
+    default, names = _presidio_redactor(), _presidio_redactor(entities=["PERSON", "PHONE_NUMBER"])
+
+    assert not default._read(text).entities
+    assert {e.entity_type for e in default.analyze(text)} == {"EMAIL_ADDRESS", "PHONE_NUMBER"}
+    assert {e.entity_type for e in names.analyze(text)} == {"PERSON", "PHONE_NUMBER"}
+
+
+def test_skipping_names_finds_the_same_with_the_same_scores():
+    redactor = _presidio_redactor(score_threshold=0.0)
+    text = (
+        "My passport is 912803456, my social security numbers were 536-90-4399, the card "
+        "4111 1111 1111 1111 and the bank account 945456787654; reach me on 192.168.1.17."
+    )
+    found = {(e.entity_type, e.start, e.end, e.score) for e in redactor.analyze(text)}
+    redactor._names_wanted = True  # the whole language model
+    assert found == {(e.entity_type, e.start, e.end, e.score) for e in redactor.analyze(text)}
+    assert len({kind for kind, *_ in found}) >= 4
